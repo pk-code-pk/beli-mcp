@@ -203,8 +203,8 @@ export class BeliClient {
           headers: {
             Accept: "application/json",
             "User-Agent": this.userAgent,
-            Origin: "https://localhost",
-            Referer: "https://localhost/",
+            Origin: "capacitor://localhost",
+            Referer: "capacitor://localhost/",
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
           },
