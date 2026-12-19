@@ -14,6 +14,9 @@ export function createServer(beli = new BeliClient()): { server: McpServer; tool
         "Unofficial access to the user's Beli account (restaurant rankings app). Scores are 0-10. " +
         "Category codes: RES restaurants (default), BAR, COFFEE, BAKERY, DESSERT. " +
         "For 'where should I eat' questions prefer friends_top_picks or plan_group_meal; use place_info for one place. " +
+        "For what's hot in a city use popular_in_city (city as \"City, ST\"; list_cities finds the form). " +
+        "Beli's curated Top-N lists: browse_lists then read_list (published-list ids). User guides: get_guides then read_guide (guide ids; the two id kinds differ). " +
+        "For one place, dish_recommendations says what to order and place_score_distribution shows whether it's loved or divisive. " +
         "Tools that read many friends' lists are slow (about 1s per friend), so name specific friends when you can." +
         (writesEnabled() ? "" : " This server is read-only: writes are disabled."),
     },

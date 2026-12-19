@@ -79,7 +79,8 @@ test("read-only by default: write tools hidden", async () => {
   client = await connect();
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
-  for (const n of ["whoami", "get_rankings", "get_want_to_try", "search_places", "place_info", "friends_top_picks", "plan_group_meal", "compare_taste", "mutual_want_to_try", "get_feed", "get_trending", "find_people", "get_following", "get_followers", "get_taste_stats"]) {
+  for (const n of ["whoami", "get_rankings", "get_want_to_try", "search_places", "place_info", "friends_top_picks", "plan_group_meal", "compare_taste", "mutual_want_to_try", "get_feed", "get_trending", "find_people", "get_following", "get_followers", "get_taste_stats",
+    "list_cities", "list_cuisines", "popular_in_city", "browse_lists", "read_list", "read_guide", "get_guides", "place_score_distribution", "dish_recommendations", "people_you_may_know", "leaderboard", "get_profile_stats", "shared_meals", "get_notifications", "get_referral_link"]) {
     assert.ok(names.includes(n), `missing ${n}`);
   }
   assert.ok(!names.includes("add_want_to_try"));
@@ -216,6 +217,85 @@ test("feed, trending (with a 429 retry) and stats", async () => {
   assert.equal(fake.log.filter((x) => x.path.startsWith("/api/trending/")).length, 2);
   const s = await call("get_taste_stats");
   assert.equal(s.stats.CITY[0].value, "New York");
+});
+
+test("cities, cuisines and popular places", async () => {
+  assert.deepEqual((await call("list_cities")).top_cities, ["New York, NY", "Boston, MA"]);
+  const portland = await call("list_cities", { query: "portland" });
+  assert.deepEqual(portland.cities, ["Portland, OR", "Portland, ME"]);
+  assert.deepEqual((await call("list_cuisines", { query: "kor" })).cuisines, ["Korean"]);
+
+  const pop = await call("popular_in_city", { city: "New York, NY" });
+  assert.deepEqual(pop.places.map((x) => x.name), ["Thai Diner", "Sushi Nakazawa", "Ivan Ramen"]);
+  assert.equal(pop.places[0].your_score, 9.1);
+  assert.equal(pop.places[1].on_your_want_to_try, true);
+  const fresh = await call("popular_in_city", { city: "New York, NY", hide_been: true });
+  assert.ok(!fresh.places.some((x) => x.name === "Thai Diner"));
+});
+
+test("published lists, guides and the two list readers", async () => {
+  const lists = await call("browse_lists", { query: "ramen" });
+  assert.equal(lists.total_matching, 1);
+  assert.deepEqual(lists.lists[0], { list_id: 10, title: "Top 10 NYC Ramen", description: "The top ramen spots in NYC", category: "RES", ranked: true, published: "2026-12-01", link: "https://beliapp.co/list/x" });
+
+  // read_list sorts by Beli's rank and uses the published-list item endpoint, not the guide one.
+  const list = await call("read_list", { list_id: 10 });
+  assert.equal(list.title, "Top 10 NYC Ramen");
+  assert.deepEqual(list.places.map((x) => [x.position, x.name]), [[1, "Thai Diner"], [2, "Ivan Ramen"]]);
+  assert.equal(list.places[0].your_score, 9.1);
+  assert.equal(fake.log.findLast((x) => x.path === "/api/published-list-item-new/").query.published_list, "10");
+
+  const guide = await call("read_guide", { guide_id: 7 });
+  assert.equal(guide.title, "Alice's NYC");
+  assert.equal(guide.by.username, "alice_eats");
+  assert.deepEqual(guide.places[0], { position: 1, business_id: 3, name: "Sushi Nakazawa", area: "West Village, Manhattan, New York", cuisines: ["Japanese", "Sushi"], price: "$$$$", score: 9.6, notes: "omakase", on_your_want_to_try: true });
+
+  const g = await call("get_guides", { user: "alice" });
+  assert.equal(g.count, 1);
+  assert.equal(fake.log.findLast((x) => x.path === "/api/user-guide/").query.user_id, "22222222-2222-4222-8222-222222222222");
+});
+
+test("place depth: score distribution and dishes", async () => {
+  const d = await call("place_score_distribution", { business_id: 3 });
+  assert.equal(d.members_ranked, 20);
+  assert.equal(d.share_scoring_8_plus, 0.5);
+  assert.equal(d.histogram.length, 20);
+  assert.deepEqual(d.histogram[16], { range: "8.0-8.5", count: 2 });
+
+  const byName = await call("dish_recommendations", { name: "sushi nakazawa" });
+  assert.equal(byName.business_id, 3);
+  assert.deepEqual(byName.dishes, [
+    { dish: "Omakase", popularity: "1.2k recommended", a_members_favourite: true },
+    { dish: "Uni", popularity: "300 recommended" },
+  ]);
+});
+
+test("people, leaderboard, profile, notifications, referral", async () => {
+  // Alice is already followed, so only Carol is suggested.
+  const pymk = await call("people_you_may_know");
+  assert.deepEqual(pymk.people.map((x) => x.username), ["carol"]);
+
+  const lb = await call("leaderboard");
+  assert.equal(lb.your_position, 3);
+  assert.equal(lb.top[0].who, "Alice Smith");
+  assert.equal(lb.top[1].user_id, "55555555-5555-4555-8555-555555555555");
+  assert.equal(lb.top[2].who, "you");
+
+  const s = await call("get_profile_stats");
+  assert.equal(s.username, "pran");
+  assert.equal(s.restaurants_ranked, 3);
+  assert.equal(s.ranked_this_year, 2);
+  assert.equal(s.streak, 4);
+  assert.equal(s.your_average_score, 8.2);
+
+  assert.deepEqual(await call("shared_meals", { user: "alice" }), { friend: "Alice Smith", shared_meals: 5 });
+
+  const n = await call("get_notifications");
+  assert.equal(n.unread, 1);
+  assert.equal(n.notifications[0].list_id, 10);
+  assert.equal((await call("get_notifications", { unread_only: true })).notifications.length, 1);
+
+  assert.deepEqual(await call("get_referral_link"), { referral_link: "https://beliapp.co/test" });
 });
 
 test("writes need BELI_ALLOW_WRITES=1, then add/remove work", async () => {

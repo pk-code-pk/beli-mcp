@@ -357,6 +357,119 @@ export class BeliClient {
     return this.get(`/api/score-average/${user}/ALL/`);
   }
 
+  // ---------- cities, cuisines, discovery ----------
+
+  /** Beli's headline cities, most active first. */
+  async topCities(): Promise<string[]> {
+    return listOf<string>(await this.get("/api/top-cities/"));
+  }
+
+  /** Every city Beli knows (tens of thousands). */
+  async allCities(): Promise<string[]> {
+    return listOf<string>(await this.get("/api/all-cities/"));
+  }
+
+  async cuisines(): Promise<string[]> {
+    return listOf<{ value?: string }>(await this.get("/api/cuisine/all-cuisines/"))
+      .map((c) => c.value)
+      .filter((v): v is string => typeof v === "string");
+  }
+
+  /** Places popular on Beli in a city, as "City, ST" (e.g. "Boston, MA"). */
+  async popularInCity(city: string): Promise<Business[]> {
+    return listOf<Business>(await this.get(`/api/popular-in-city/${await this.userId()}/${encodeURIComponent(city)}/`));
+  }
+
+  /** Beli's curated published lists ("Top 12 Ramen in the U.S." and so on). */
+  async publishedLists(): Promise<PublishedList[]> {
+    return listOf<PublishedList>(await this.get("/api/published-list/", { user: await this.userId() }));
+  }
+
+  /** The places on one published list, in order. Published-list ids are not guide ids. */
+  async publishedListItems(listId: number): Promise<PublishedListItem[]> {
+    return listOf<PublishedListItem>(await this.get("/api/published-list-item-new/", { published_list: listId }));
+  }
+
+  /** One user guide in full (guide ids, not published-list ids): places with scores, notes and favourite dishes. */
+  async listView(listId: number): Promise<ListView> {
+    return (await this.get("/api/user-guide-list-view/", {
+      list_id: listId,
+      viewer: await this.userId(),
+      check_user_access: "false",
+      playlists_v2: "true",
+      vguides: "true",
+      ...GUIDE_FLAGS,
+    })) as ListView;
+  }
+
+  async guides(user: string): Promise<Record<string, unknown>[]> {
+    return listOf(await this.get("/api/user-guide/", { user_id: user, ...GUIDE_FLAGS }));
+  }
+
+  async guideItems(user: string): Promise<Record<string, unknown>[]> {
+    return listOf(await this.get("/api/user-guide-items/", { user_id: user, ...GUIDE_FLAGS }));
+  }
+
+  // ---------- one place ----------
+
+  /** Score histogram: how Beli members' scores for a place are spread (20 buckets, 0-10). */
+  async scoreHistogram(businessId: number): Promise<{ label?: string; count?: number }[]> {
+    const data = (await this.get(`/api/business-histogram-data/${businessId}/`)) as {
+      config?: { buckets?: { label?: string; count?: number }[] };
+    } | null;
+    return data?.config?.buckets ?? [];
+  }
+
+  /** How many Beli members have ranked a place. */
+  async countRated(businessId: number): Promise<number | null> {
+    const data = (await this.get(`/api/business-count-rated/${businessId}/`)) as { count?: number } | null;
+    return typeof data?.count === "number" ? data.count : null;
+  }
+
+  /** Dishes Beli members recommend at a place. */
+  async dishRecs(businessId: number): Promise<DishRec[]> {
+    return listOf<DishRec>(await this.get("/api/dish-rec/", { business: businessId }));
+  }
+
+  // ---------- people and profile ----------
+
+  async peopleYouMayKnow(): Promise<BeliUser[]> {
+    return listOf<BeliUser>(await this.get(`/api/people-you-may-know-full/${await this.userId()}/`));
+  }
+
+  /** All-members leaderboard by places ranked: [{ user, count }]. */
+  async leaderboard(): Promise<{ user: string; count: number }[]> {
+    const data = (await this.get(`/api/leaderboard/${await this.userId()}/RANK/all_members/`)) as {
+      results?: { all_members?: { RANK?: { user: string; count: number }[] } };
+    } | null;
+    return data?.results?.all_members?.RANK ?? [];
+  }
+
+  /** Your current ranking streak (weeks). */
+  async streak(): Promise<number | null> {
+    const data = (await this.get("/api/user/streak/", { user: await this.userId() })) as { result?: number } | null;
+    return typeof data?.result === "number" ? data.result : null;
+  }
+
+  async rankedThisYear(user: string): Promise<number | null> {
+    const data = await this.get(`/api/count-ranked-this-year/${user}/`);
+    return typeof data === "number" ? data : null;
+  }
+
+  /** Number of meals you and another user have logged together. */
+  async sharedMeals(other: string): Promise<unknown> {
+    return this.get(`/api/shared-meals/${await this.userId()}/${other}/`);
+  }
+
+  async notifications(): Promise<Record<string, unknown>[]> {
+    return listOf(await this.get(`/api/app-notification/${await this.userId()}/`, undefined));
+  }
+
+  async referralLink(): Promise<string | null> {
+    const data = (await this.get("/api/user/user-referral-link/")) as { referral_link?: string } | null;
+    return data?.referral_link ?? null;
+  }
+
   // ---------- writes ----------
 
   async addWantToTry(businessId: number, category = "RES"): Promise<unknown> {
@@ -380,6 +493,60 @@ export class BeliClient {
     });
   }
 }
+
+/** Query flags the app sends to the guide endpoints; without them Beli answers empty or 400. */
+const GUIDE_FLAGS = {
+  supports_no_guide_category: "true",
+  supports_no_guide_city: "true",
+  supports_collab_guides: "true",
+};
+
+export type PublishedList = {
+  id: number;
+  title?: string;
+  description?: string;
+  category?: string;
+  ranked?: boolean;
+  quick_link?: string;
+  keywords?: unknown;
+  status?: string;
+  publish_dt?: string;
+  [k: string]: unknown;
+};
+
+export type PublishedListItem = {
+  id: number;
+  business?: Business | null;
+  rank?: number | null;
+  subtitle?: string | null;
+  description?: string | null;
+  published_list?: number;
+  [k: string]: unknown;
+};
+
+export type ListView = {
+  user?: BeliUser;
+  city?: string | null;
+  list_field?: string;
+  playlist?: { id?: number; name?: string; full_title?: string; subtitle?: string; [k: string]: unknown };
+  results?: {
+    id?: number;
+    business?: Business;
+    score?: number | null;
+    notes?: string | null;
+    favorite_dishes?: unknown;
+    [k: string]: unknown;
+  }[];
+};
+
+export type DishRec = {
+  id: number;
+  business: number;
+  name: string;
+  meta?: string;
+  rec_type?: number;
+  photo?: { favorite_dish?: boolean; image?: string } | null;
+};
 
 export type SearchPrediction = {
   place_id: string;

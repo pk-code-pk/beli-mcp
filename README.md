@@ -12,6 +12,11 @@ An unofficial [MCP](https://modelcontextprotocol.io) server for **Beli**, the re
 - "How similar is my taste to alice's? Where do we disagree most?"
 - "Is Sushi Nakazawa worth it for me? Which friends have been?"
 - "What's trending? What's new in my feed?"
+- "What's popular in Boston right now that I haven't tried?"
+- "Show me Beli's top ramen list. Which of those have I been to?"
+- "What should I order at Matsunori?"
+- "Is this place a crowd favourite or divisive?"
+- "What are my Beli stats this year?"
 
 ## Tools
 
@@ -30,6 +35,18 @@ An unofficial [MCP](https://modelcontextprotocol.io) server for **Beli**, the re
 | `mutual_want_to_try` | Places you and a friend both want to try |
 | `friends_top_picks` | Places your friends score 8+ (adjustable) that you haven't been to, ranked by how many friends love them |
 | `plan_group_meal` | For you plus named friends: a shared wishlist (places several of you want to try), then "safe bets" someone in the group loves that the others haven't been to |
+| `popular_in_city` | What's popular on Beli in a city right now, marked with where you've been or bookmarked |
+| `list_cities` / `list_cuisines` | Beli's cities (headline list, or search all ~28,000) and its ~350 cuisine labels |
+| `browse_lists` / `read_list` | Beli's 1,000+ curated published lists ("Top 12 Ramen in the U.S."), searchable, and each one in rank order |
+| `get_guides` / `read_guide` | Guides people have made, and one guide in full with the author's scores, notes and favourite dishes |
+| `place_score_distribution` | How many members ranked a place, a 0-10 histogram of their scores, and the share scoring 8+ |
+| `dish_recommendations` | What to order: the dishes members recommend most at a place |
+| `people_you_may_know` | Who Beli suggests you follow, minus people you already do |
+| `leaderboard` | The all-members leaderboard by places ranked, naming people you follow and showing your position |
+| `get_profile_stats` | Places ranked (all time and this year), Want to Try size, streak, and averages by city and cuisine |
+| `shared_meals` | Meals you've logged together with a friend |
+| `get_notifications` | Your notifications, newest first, with links to any list they mention |
+| `get_referral_link` | Your personal invite link |
 | `add_want_to_try` / `remove_want_to_try` | **Off by default.** Enable with `BELI_ALLOW_WRITES=1` |
 
 Friends can be referred to by username (`alice_eats` or `@alice_eats`), by name (`Alice`), or by user id. The server looks in the people you follow first.

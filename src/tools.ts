@@ -76,6 +76,33 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
     cuisine: a.cuisine,
   });
 
+  /** Turn a business_id, or a name (+ city) search, into a Beli business id. */
+  const resolvePlace = async (a: { business_id?: number; name?: string; city?: string }) => {
+    if (a.business_id !== undefined) return { id: a.business_id, business: null as Business | null, note: undefined as string | undefined };
+    if (!a.name) throw new Error("Give business_id or name.");
+    const hits = await beli.searchPlaces(a.name, a.city);
+    const top = hits[0];
+    if (!top) throw new Error(`No place found for "${a.name}".`);
+    let id: number | undefined;
+    let business: Business | null = null;
+    if (typeof top.business === "number") id = top.business;
+    else {
+      business = await beli.businessByPlaceId(top.place_id);
+      id = business?.id;
+    }
+    if (id === undefined) throw new Error(`Found "${slimPrediction(top).name}" but Beli has no business id for it.`);
+    const note =
+      hits.length > 1
+        ? `Matched "${slimPrediction(top).name}" (${slimPrediction(top).address ?? ""}); other matches exist, pass business_id to be exact.`
+        : undefined;
+    return { id, business, note };
+  };
+  const placeRef = {
+    business_id: z.number().int().optional().describe("Beli business id (from search_places or any list)."),
+    name: z.string().optional().describe("Or a place name to search for."),
+    city: z.string().optional().describe("City to help the name search."),
+  };
+
   /** Business ids on my Been list and Want to Try list for a category. */
   const myStatus = async (cat: string) => {
     const me = await beli.userId();
@@ -164,30 +191,12 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
   tool(
     "place_info",
     "Everything about one place from your point of view: details, whether you've been (and your score) or bookmarked it, Beli's predicted score for you, and which friends have been or want to go.",
-    {
-      business_id: z.number().int().optional().describe("Beli business id (from search_places or any list)."),
-      name: z.string().optional().describe("Or a place name to search for."),
-      city: z.string().optional().describe("City to help the name search."),
-      category,
-    },
+    { ...placeRef, category },
     async (a) => {
-      let id = a.business_id;
-      let business: Business | null = null;
-      let note: string | undefined;
-      if (id === undefined) {
-        if (!a.name) throw new Error("Give business_id or name.");
-        const hits = await beli.searchPlaces(a.name, a.city);
-        const top = hits[0];
-        if (!top) throw new Error(`No place found for "${a.name}".`);
-        if (typeof top.business === "number") id = top.business;
-        else {
-          business = await beli.businessByPlaceId(top.place_id);
-          id = business?.id;
-        }
-        if (id === undefined) throw new Error(`Found "${slimPrediction(top).name}" but Beli has no business id for it.`);
-        if (hits.length > 1) note = `Matched "${slimPrediction(top).name}" (${slimPrediction(top).address ?? ""}); other matches exist, pass business_id to be exact.`;
-      }
-      const bid = id;
+      const resolved = await resolvePlace(a);
+      let business = resolved.business;
+      const note = resolved.note;
+      const bid = resolved.id;
       const status = await myStatus(a.category);
       const mine = status.been.get(bid);
       if (!business) business = mine?.business ?? (await beli.businessById(bid).catch(() => null));
@@ -462,6 +471,324 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
       };
     },
   );
+
+  // ---------- cities, cuisines and curated lists ----------
+
+  tool(
+    "list_cities",
+    "Cities on Beli. With no query, Beli's headline cities (most active first). With a query, searches every city Beli knows, e.g. \"Portland\" or \"Tokyo\". Use the exact \"City, ST\" form with popular_in_city.",
+    { query: z.string().optional().describe("Part of a city name."), limit: limit(25) },
+    async (a) => {
+      if (!a.query) return { top_cities: (await beli.topCities()).slice(0, a.limit) };
+      const q = a.query.toLowerCase();
+      const hits = (await beli.allCities()).filter((c) => c.toLowerCase().includes(q));
+      return { query: a.query, total_matching: hits.length, cities: hits.slice(0, a.limit) };
+    },
+  );
+
+  tool(
+    "list_cuisines",
+    "Every cuisine label Beli uses (about 350), optionally filtered. Useful for picking the exact word to filter other tools by.",
+    { query: z.string().optional().describe("Part of a cuisine name, e.g. \"korean\"."), limit: limit(400) },
+    async (a) => {
+      const q = a.query?.toLowerCase();
+      const list = (await beli.cuisines()).filter((c) => !q || c.toLowerCase().includes(q));
+      return { total_matching: list.length, cuisines: list.slice(0, a.limit) };
+    },
+  );
+
+  tool(
+    "popular_in_city",
+    "Places that are popular on Beli in a city right now, marked with whether you've been or bookmarked them. Use Beli's \"City, ST\" form (see list_cities), e.g. \"Boston, MA\".",
+    {
+      city: z.string().min(1).describe('City as Beli writes it, e.g. "Boston, MA" or "London".'),
+      area: filters.area,
+      cuisine: filters.cuisine,
+      hide_been: z.boolean().default(false).describe("Leave out places you've already ranked."),
+      category,
+      limit: limit(25),
+    },
+    async (a) => {
+      const [list, status] = await Promise.all([beli.popularInCity(a.city), myStatus(a.category)]);
+      const rows = list
+        .filter((b) => b && typeof b.id === "number")
+        .filter((b) => matchesFilter(b, { area: a.area, cuisine: a.cuisine }))
+        .filter((b) => !a.hide_been || !status.been.has(b.id));
+      return {
+        city: a.city,
+        total_matching: rows.length,
+        places: rows.slice(0, a.limit).map((b) => ({
+          ...slimBusiness(b),
+          ...(status.been.has(b.id) ? { your_score: roundScore(status.been.get(b.id)!.score) } : {}),
+          ...(status.wtt.has(b.id) ? { on_your_want_to_try: true } : {}),
+        })),
+      };
+    },
+  );
+
+  tool(
+    "browse_lists",
+    "Beli's curated, published lists (\"Top 12 Ramen in the U.S.\", \"Top 10 Boston Chinatown\" and over a thousand more). Search by words in the title or description. Read one with read_list.",
+    {
+      query: z.string().optional().describe('Words to look for, e.g. "ramen" or "Boston".'),
+      category: z.string().optional().describe("Only lists in this category code, e.g. RES or BAR."),
+      limit: limit(25),
+    },
+    async (a) => {
+      const words = (a.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+      const lists = (await beli.publishedLists()).filter((l) => {
+        if (a.category && l.category !== a.category) return false;
+        const hay = `${l.title ?? ""} ${l.description ?? ""} ${JSON.stringify(l.keywords ?? "")}`.toLowerCase();
+        return words.every((w) => hay.includes(w));
+      });
+      return {
+        total_matching: lists.length,
+        lists: lists.slice(0, a.limit).map((l) => ({
+          list_id: l.id,
+          title: l.title,
+          ...(l.description ? { description: l.description } : {}),
+          ...(l.category ? { category: l.category } : {}),
+          ...(l.ranked ? { ranked: true } : {}),
+          ...(l.publish_dt ? { published: String(l.publish_dt).slice(0, 10) } : {}),
+          ...(l.quick_link ? { link: l.quick_link } : {}),
+        })),
+      };
+    },
+  );
+
+  tool(
+    "read_list",
+    "Read one of Beli's published lists in full by list_id (from browse_lists or a notification): its places in rank order, marked with whether you've been (and your score) or bookmarked each.",
+    { list_id: z.number().int().describe("Published list id from browse_lists."), category, limit: limit(100) },
+    async (a) => {
+      const [items, lists, status] = await Promise.all([
+        beli.publishedListItems(a.list_id),
+        beli.publishedLists().catch(() => []),
+        myStatus(a.category),
+      ]);
+      const meta = lists.find((l) => l.id === a.list_id);
+      const places = items
+        .filter((it) => it.business && typeof it.business.id === "number")
+        .sort((x, y) => (x.rank ?? Infinity) - (y.rank ?? Infinity));
+      return {
+        list_id: a.list_id,
+        ...(meta?.title ? { title: meta.title } : {}),
+        ...(meta?.description ? { description: meta.description } : {}),
+        places: places.slice(0, a.limit).map((it, i) => {
+          const b = it.business!;
+          return {
+            position: it.rank ?? i + 1,
+            ...slimBusiness(b),
+            ...(it.subtitle ? { subtitle: it.subtitle } : {}),
+            ...(it.description ? { blurb: it.description } : {}),
+            ...(status.been.has(b.id) ? { your_score: roundScore(status.been.get(b.id)!.score) } : {}),
+            ...(status.wtt.has(b.id) ? { on_your_want_to_try: true } : {}),
+          };
+        }),
+      };
+    },
+  );
+
+  tool(
+    "read_guide",
+    "Read one user-made Beli guide in full by guide id (from get_guides): its places, with the author's scores, notes and favourite dishes, marked with whether you've been or bookmarked each. For Beli's published Top-N lists use read_list instead.",
+    { guide_id: z.number().int().describe("Guide id from get_guides."), category, limit: limit(100) },
+    async (a) => {
+      const [view, status] = await Promise.all([beli.listView(a.guide_id), myStatus(a.category)]);
+      const p = view.playlist ?? {};
+      const items = (view.results ?? []).filter((r) => r.business && typeof r.business.id === "number");
+      return {
+        guide_id: a.guide_id,
+        title: p.full_title ?? p.name,
+        ...(p.subtitle ? { subtitle: p.subtitle } : {}),
+        ...(view.city ? { city: view.city } : {}),
+        ...(view.user ? { by: slimUser(view.user) } : {}),
+        places: items.slice(0, a.limit).map((r, i) => {
+          const b = r.business!;
+          return {
+            position: i + 1,
+            ...slimBusiness(b),
+            ...(typeof r.score === "number" ? { score: roundScore(r.score) } : {}),
+            ...(r.notes ? { notes: r.notes } : {}),
+            ...(r.favorite_dishes && (!Array.isArray(r.favorite_dishes) || r.favorite_dishes.length)
+              ? { favorite_dishes: trim(r.favorite_dishes, 10) }
+              : {}),
+            ...(status.been.has(b.id) ? { your_score: roundScore(status.been.get(b.id)!.score) } : {}),
+            ...(status.wtt.has(b.id) ? { on_your_want_to_try: true } : {}),
+          };
+        }),
+      };
+    },
+  );
+
+  tool(
+    "get_guides",
+    "Guides someone has made on Beli (yours by default): each guide with its places. Read one in full with read_guide.",
+    { user: userRef, limit: limit(50) },
+    async (a) => {
+      const u = await resolveUser(beli, a.user);
+      const [guides, items] = await Promise.all([beli.guides(u.id), beli.guideItems(u.id)]);
+      return { user: u.name, count: guides.length, guides: trim(guides, a.limit), items: trim(items, a.limit) };
+    },
+  );
+
+  // ---------- one place, deeper ----------
+
+  tool(
+    "place_score_distribution",
+    "How Beli members score a place: how many have ranked it and a histogram of their scores from 0 to 10, plus the share scoring 8 or more. Good for telling a crowd favourite from a divisive spot.",
+    placeRef,
+    async (a) => {
+      const { id, note } = await resolvePlace(a);
+      const [buckets, count] = await Promise.all([beli.scoreHistogram(id), beli.countRated(id)]);
+      const total = buckets.reduce((s, b) => s + (b.count ?? 0), 0);
+      const width = buckets.length ? 10 / buckets.length : 0.5;
+      const histogram = buckets.map((b, i) => ({
+        range: `${(i * width).toFixed(1)}-${((i + 1) * width).toFixed(1)}`,
+        count: b.count ?? 0,
+      }));
+      const high = histogram.filter((_, i) => i * width >= 8 - 1e-9).reduce((s, b) => s + b.count, 0);
+      return {
+        ...(note ? { note } : {}),
+        business_id: id,
+        members_ranked: count,
+        ...(total
+          ? {
+              share_scoring_8_plus: Math.round((high / total) * 100) / 100,
+              histogram_sample_size: total,
+            }
+          : {}),
+        histogram,
+      };
+    },
+  );
+
+  tool(
+    "dish_recommendations",
+    "What to order: the dishes Beli members recommend most at a place, with how many recommend each.",
+    { ...placeRef, limit: limit(15) },
+    async (a) => {
+      const { id, note } = await resolvePlace(a);
+      const dishes = await beli.dishRecs(id);
+      return {
+        ...(note ? { note } : {}),
+        business_id: id,
+        dishes: dishes.slice(0, a.limit).map((d) => ({
+          dish: d.name,
+          ...(d.meta ? { popularity: d.meta } : {}),
+          ...(d.photo?.favorite_dish ? { a_members_favourite: true } : {}),
+        })),
+      };
+    },
+  );
+
+  // ---------- people, profile and activity ----------
+
+  tool(
+    "people_you_may_know",
+    "People Beli suggests you follow (friends of friends, contacts and so on), skipping anyone you already follow.",
+    { limit: limit(25) },
+    async (a) => {
+      const me = await beli.userId();
+      const [suggested, following] = await Promise.all([beli.peopleYouMayKnow(), beli.following(me)]);
+      const followed = new Set(following.map((u) => u.id));
+      const list = suggested.filter((u) => !followed.has(u.id));
+      return { count: list.length, people: list.slice(0, a.limit).map(slimUser) };
+    },
+  );
+
+  tool(
+    "leaderboard",
+    "Beli's all-members leaderboard by number of places ranked. Names the people you follow, and shows where you stand if you're on it.",
+    { limit: limit(25) },
+    async (a) => {
+      const me = await beli.userId();
+      const [board, following] = await Promise.all([beli.leaderboard(), beli.following(me).catch(() => [])]);
+      const names = new Map(following.map((u) => [u.id, displayName(u)]));
+      const yourIndex = board.findIndex((r) => r.user === me);
+      return {
+        ...(yourIndex >= 0 ? { your_position: yourIndex + 1 } : { your_position: "not on the leaderboard" }),
+        top: board.slice(0, a.limit).map((r, i) => ({
+          position: i + 1,
+          places_ranked: r.count,
+          ...(r.user === me ? { who: "you" } : names.has(r.user) ? { who: names.get(r.user) } : { user_id: r.user }),
+        })),
+      };
+    },
+  );
+
+  tool(
+    "get_profile_stats",
+    "Your Beli stats in one place: places ranked (all time and this year), Want to Try size, current ranking streak, and your average score by cuisine and city.",
+    {},
+    async () => {
+      const me = await beli.me();
+      const stat = async <T,>(f: () => Promise<T>) => {
+        try {
+          return await f();
+        } catch (e) {
+          return `unavailable (${e instanceof Error ? e.message.slice(0, 80) : "error"})`;
+        }
+      };
+      const [been, wtt, thisYear, streak, averages] = await Promise.all([
+        beli.rankings(me.id, "RES"),
+        beli.wantToTry(me.id, "RES"),
+        stat(() => beli.rankedThisYear(me.id)),
+        stat(() => beli.streak()),
+        stat(() => beli.scoreAverages(me.id)),
+      ]);
+      const scores = been.map((r) => r.score).filter((s): s is number => typeof s === "number");
+      return {
+        ...slimUser(me),
+        restaurants_ranked: been.length,
+        ranked_this_year: thisYear,
+        want_to_try: wtt.length,
+        streak,
+        your_average_score: scores.length ? roundScore(scores.reduce((s, x) => s + x, 0) / scores.length) : null,
+        averages_by_city_and_cuisine: typeof averages === "string" ? averages : trim(averages, 25),
+      };
+    },
+  );
+
+  tool(
+    "shared_meals",
+    "How many meals you've logged together with a friend on Beli.",
+    { user: z.string().describe("Friend's username, name or user id.") },
+    async (a) => {
+      const them = await resolveUser(beli, a.user);
+      return { friend: them.name, shared_meals: trim(await beli.sharedMeals(them.id), 20) };
+    },
+  );
+
+  tool(
+    "get_notifications",
+    "Your Beli notifications: new lists, friends' activity, follows and reactions. Newest first.",
+    { unread_only: z.boolean().default(false), limit: limit(25) },
+    async (a) => {
+      const all = await beli.notifications();
+      const rows = all.filter((n) => !a.unread_only || n.status === "UNREAD");
+      return {
+        unread: all.filter((n) => n.status === "UNREAD").length,
+        notifications: rows.slice(0, a.limit).map((n) => {
+          const biz = n.business as Business | null | undefined;
+          return {
+            when: n.sent_dt,
+            type: n.event_type,
+            text: n.body,
+            ...(n.status === "UNREAD" ? { unread: true } : {}),
+            ...(biz && typeof biz === "object" && typeof biz.id === "number" ? { place: slimBusiness(biz) } : {}),
+            ...(typeof n.internal_url === "string" && /\/published-list\/(\d+)/.test(n.internal_url)
+              ? { list_id: Number(n.internal_url.match(/\/published-list\/(\d+)/)![1]) }
+              : {}),
+          };
+        }),
+      };
+    },
+  );
+
+  tool("get_referral_link", "Your personal Beli invite link, to share with friends.", {}, async () => ({
+    referral_link: await beli.referralLink(),
+  }));
 
   // ---------- writes (opt-in) ----------
 

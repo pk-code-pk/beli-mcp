@@ -124,6 +124,65 @@ export function startFake() {
       WTT[ME] = WTT[ME].filter((x) => x.business.id !== json.business_id);
       return send(200, { guide_items_removed: false });
     }
+    // ---- discovery, lists, place depth, people and profile (shapes from live captures) ----
+    if (p === "/api/top-cities/") return send(200, ["New York, NY", "Boston, MA"]);
+    if (p === "/api/all-cities/") return send(200, { results: ["New York, NY", "Portland, OR", "Portland, ME", "Boston, MA"] });
+    if (p === "/api/cuisine/all-cuisines/") return send(200, { results: [{ value: "Korean" }, { value: "Thai" }, { value: "Japanese" }] });
+    if ((m = p.match(/^\/api\/popular-in-city\/[^/]+\/([^/]+)\/$/))) {
+      return send(200, { results: decodeURIComponent(m[1]) === "New York, NY" ? [B.thai, B.sushi, B.ramen] : [] });
+    }
+    if (p === "/api/published-list/") {
+      return send(200, { count: 2, next: null, previous: null, results: [
+        { id: 10, title: "Top 10 NYC Ramen", description: "The top ramen spots in NYC", category: "RES", ranked: true, publish_dt: "2026-12-01T00:00:00Z", quick_link: "https://beliapp.co/list/x" },
+        { id: 11, title: "Best Bakeries", description: "Pastry", category: "RES", ranked: false },
+      ] });
+    }
+    if (p === "/api/published-list-item-new/") {
+      if (!q("published_list")) return send(400, "No identifier");
+      return send(200, { results: q("published_list") === "10" ? [
+        { id: 1, business: B.ramen, rank: 2, published_list: 10 },
+        { id: 2, business: B.thai, rank: 1, subtitle: "Nolita", published_list: 10 },
+      ] : [] });
+    }
+    if (p === "/api/user-guide-list-view/") {
+      return send(200, { user: USERS[ALICE], city: "New York, NY", list_field: "RANK",
+        playlist: { id: Number(q("list_id")), name: "Alice's NYC", subtitle: "1 restaurant" },
+        results: [{ id: 1, business: B.sushi, score: 9.6, notes: "omakase", favorite_dishes: [] }] });
+    }
+    if (p === "/api/user-guide/" || p === "/api/user-guide-items/") {
+      if (!q("user_id")) return send(400, "Missing parameters");
+      return send(200, { results: p === "/api/user-guide/" && q("user_id") === ALICE ? [{ id: 7, name: "Alice's NYC" }] : [] });
+    }
+    if ((m = p.match(/^\/api\/business-histogram-data\/(\d+)\/$/))) {
+      const counts = Array(20).fill(0);
+      counts[10] = 10; // 5.0-5.5
+      [16, 17, 18, 19].forEach((i, k) => (counts[i] = [2, 3, 4, 1][k])); // 10 at 8.0+
+      return send(200, { config: { buckets: counts.map((count, i) => ({ label: i ? "" : "0.0", count, color: "#000", heightPercent: 0 })), chartHeight: "10vh" } });
+    }
+    if (p.startsWith("/api/business-count-rated/")) return send(200, { count: 20 });
+    if (p === "/api/dish-rec/") {
+      return send(200, { results: [
+        { id: 1, business: Number(q("business")), name: "Omakase", meta: "1.2k recommended", rec_type: 1, photo: { favorite_dish: true } },
+        { id: 2, business: Number(q("business")), name: "Uni", meta: "300 recommended", rec_type: 1, photo: null },
+      ] });
+    }
+    if (p.startsWith("/api/people-you-may-know-full/")) {
+      return send(200, { results: [USERS[ALICE], { id: "44444444-4444-4444-8444-444444444444", username: "carol", full_name: "Carol Lee", public: true }] });
+    }
+    if (p.startsWith("/api/leaderboard/")) {
+      return send(200, { results: { all_members: { RANK: [{ user: ALICE, count: 900 }, { user: "55555555-5555-4555-8555-555555555555", count: 800 }, { user: ME, count: 3 }] } } });
+    }
+    if (p === "/api/user/streak/") return send(200, { result: 4, photo_data: { field_name: "4_STREAK_COLLAGE", photo: null } });
+    if (p.startsWith("/api/count-ranked-this-year/")) return send(200, 2);
+    if (p.startsWith("/api/shared-meals/")) return send(200, 5);
+    if (p.startsWith("/api/app-notification/")) {
+      return send(200, { results: [
+        { id: 1, event_type: "OTHER", body: "Top 10 NYC Ramen: see what made the list!", status: "UNREAD", sent_dt: "2026-12-10T00:00:00Z", internal_url: "/published-list/10", business: null },
+        { id: 2, event_type: "FOLLOW", body: "Alice followed you", status: "READ", sent_dt: "2026-12-01T00:00:00Z", internal_url: null, business: null },
+      ] });
+    }
+    if (p === "/api/user/user-referral-link/") return send(200, { referral_link: "https://beliapp.co/test" });
+
     send(404, { detail: `fake: no route ${req.method} ${p}` });
   });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, log, url: `http://127.0.0.1:${server.address().port}` })));
