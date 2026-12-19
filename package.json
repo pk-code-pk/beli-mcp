@@ -1,0 +1,32 @@
+{
+  "name": "beli-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unofficial MCP server for Beli: your rankings, Want to Try, friends, feed and recommendations.",
+  "type": "module",
+  "bin": {
+    "beli-mcp": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "typecheck": "tsc -p . --noEmit",
+    "start": "node dist/cli.js",
+    "login": "node dist/cli.js login",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}
