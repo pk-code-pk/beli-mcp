@@ -10,7 +10,7 @@ const IMAGE_TYPES: Record<string, string> = {
   ".heic": "image/heic",
   ".webp": "image/webp",
 };
-import { BeliClient, type Business, type RankingRow, type ReservationPosting, type ReservationSlot } from "./client.js";
+import { BeliClient, type Business, type RankingRow, type ReservationPosting, type ReservationSlot, type TableAlert } from "./client.js";
 import {
   displayName,
   matchesFilter,
@@ -131,6 +131,19 @@ function bookingTerms(slots: ReservationSlot[]) {
 
 const HOW_TO_BOOK =
   "Open booking_link to finish on the restaurant's booking site, or book the same table in the Beli app. This server does not place bookings: every table needs a credit card or deposit, which only you should enter.";
+
+function slimAlert(a: TableAlert) {
+  const r = a.reservation_release;
+  return {
+    alert_id: a.id,
+    place: r?.business?.name,
+    business_id: r?.business?.id,
+    for_date: a.reservation_date,
+    notifies_at: a.notify_datetime,
+    ...(r?.plain_text ? { release_rule: r.plain_text } : {}),
+    status: a.status,
+  };
+}
 
 function slimPosting(p: ReservationPosting) {
   return {
@@ -848,6 +861,16 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
   );
 
   tool(
+    "list_table_alerts",
+    "Your table-release alerts: for each, the place, the date you want, when Beli will notify you (just before that date's tables are released) and the place's release rule.",
+    {},
+    async () => {
+      const alerts = await beli.tableAlerts();
+      return { alerts: alerts.map(slimAlert), ...(alerts.length ? {} : { note: "No alerts. Create one with set_table_alert (needs BELI_ALLOW_WRITES=1)." }) };
+    },
+  );
+
+  tool(
     "shared_reservations",
     "Beli's reservation marketplace: tables other members shared that you can claim right now, and the tables members claimed today. Claim them in the Beli app.",
     { limit: limit(20) },
@@ -1047,6 +1070,28 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
 
   if (writesEnabled()) {
     const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
+
+    tool(
+      "set_table_alert",
+      "Get a Beli push notification just before a hard-to-book restaurant releases its tables for the date you want (e.g. Don Angie opens 6 days ahead at 9:00 AM ET on Resy, so an alert for Jan 2 fires Dec 27 at 8:55 AM). Works for places whose release schedule Beli tracks; others are refused with a clear message. Cancel alerts in the Beli app.",
+      { ...placeRef, date: DATE.describe('The date you want to dine, YYYY-MM-DD.') },
+      async (a) => {
+        checkDate(a.date);
+        const { id, note } = await resolvePlace(a);
+        const release = (await beli.reservationReleaseTimes(id)) as { plain_text?: string };
+        if (!release.plain_text) {
+          throw new Error("Beli doesn't track when this place releases reservations, so it can't alert you. Use check_availability to look for open tables now.");
+        }
+        const existing = (await beli.tableAlerts()).find(
+          (x) => x.reservation_release?.business?.id === id && x.reservation_date === a.date && x.status === "PENDING",
+        );
+        if (existing) return { ...(note ? { note } : {}), already_set: true, alert: slimAlert(existing) };
+        const created = await beli.createTableAlert(id, a.date);
+        if (!created) throw new Error("Beli didn't create the alert (the release date may already have passed). Try check_availability instead.");
+        return { ...(note ? { note } : {}), created: true, alert: slimAlert(created) };
+      },
+      WRITE,
+    );
     tool(
       "add_want_to_try",
       "Add a place to your Want to Try list. Give business_id, or place_id from search_places for places without one.",

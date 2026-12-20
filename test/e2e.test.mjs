@@ -431,6 +431,23 @@ test("ranking, notes, follows and photos (writes on)", async () => {
   assert.match((await call("upload_photo", { business_id: 3, image_path: join(env.HOME, "notes.txt") })).error, /Unsupported image type/);
 });
 
+test("table alerts: refused without a release schedule, deduplicated, listed", async () => {
+  // Still connected with BELI_ALLOW_WRITES=1.
+  assert.deepEqual((await call("list_table_alerts")).alerts, []);
+  const none = await call("set_table_alert", { business_id: 1, date: "2099-01-15" });
+  assert.match(none.error, /doesn't track when this place releases/);
+  const made = await call("set_table_alert", { business_id: 3, date: "2099-01-15" });
+  assert.equal(made.created, true);
+  assert.equal(made.alert.place, "Sushi Nakazawa");
+  assert.equal(made.alert.notifies_at, "2099-01-01T14:55:00Z");
+  assert.match(made.alert.release_rule, /30 days in advance/);
+  const again = await call("set_table_alert", { business_id: 3, date: "2099-01-15" });
+  assert.equal(again.already_set, true);
+  const list = await call("list_table_alerts");
+  assert.deepEqual(list.alerts.map((a) => [a.place, a.for_date, a.status]), [["Sushi Nakazawa", "2099-01-15", "PENDING"]]);
+  assert.equal(fake.log.filter((r) => r.path === "/api/reservation-reminder/" && r.method === "POST").length, 1);
+});
+
 test("cli whoami, tools and logout", async () => {
   const who = await run(process.execPath, [CLI, "whoami"], { env });
   assert.match(who.stdout, /@pran/);

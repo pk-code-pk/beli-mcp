@@ -48,7 +48,7 @@ shared wishlist for a group, taste overlap with a friend.
 
 ## Tools
 
-**44 tools**: 35 that read, 9 that write. Writes are off until you turn them on.
+**46 tools**: 36 that read, 10 that write. Writes are off until you turn them on.
 Every one has been run against a live Beli account.
 
 ### You and your lists
@@ -105,6 +105,14 @@ Every one has been run against a live Beli account.
 | `find_tables` | Which of up to 30 places have a table near a time. Pass ids, or check your whole Want to Try list |
 | `my_reservations` | Tables you booked through Beli, shared tables you claimed or posted, and your sharing priority and credits |
 | `shared_reservations` | Beli's marketplace: tables members shared that you can claim now, and what got claimed today |
+| `list_table_alerts` | Your table-release alerts: place, date, when Beli will ping you, and the release rule |
+| `set_table_alert` *(write)* | A Beli push notification just before a hard-to-book place releases tables for your date |
+
+**Table alerts** are the big one. Beli knows when hard-to-book places release
+tables (Don Angie: 6 days ahead at 9:00 AM ET on Resy). Ask for "an alert for
+Don Angie on Jan 2" and Beli pings your phone at 8:55 AM on Dec 27, five minutes
+before the drop. It works for places whose release schedule Beli tracks, and the
+tool says so plainly when it doesn't. Cancel alerts in the Beli app.
 
 Booking stays with you. Every table we've seen needs a credit card or deposit, so
 the tools hand you the restaurant's booking link (or you book in the Beli app)
@@ -192,7 +200,7 @@ Leave out `env` to stay read-only. Restart the client and ask it something.
 
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
-| `BELI_ALLOW_WRITES` | off | `1` turns on the 9 write tools |
+| `BELI_ALLOW_WRITES` | off | `1` turns on the 10 write tools |
 | `BELI_MIN_INTERVAL_MS` | `1000` | Minimum gap between requests. Beli throttles bursts |
 | `BELI_CACHE_TTL_MS` | `300000` | How long reads are cached (5 min) |
 | `BELI_REQUEST_TIMEOUT_MS` | `20000` | Give up on a single Beli request after this long |
@@ -295,7 +303,7 @@ that would be ignored.
 npm test
 ```
 
-25 end-to-end tests run the real CLI and MCP server over stdio against a fake Beli
+26 end-to-end tests run the real CLI and MCP server over stdio against a fake Beli
 backend ([`test/fake-beli.mjs`](test/fake-beli.mjs)) built from live response
 shapes, covering every tool: login and refresh, private profiles, `429`/`405`
 retries, the published-list vs guide split, multipart photo uploads, and the
