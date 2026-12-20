@@ -169,6 +169,7 @@ Leave out `env` to stay read-only. Restart the client and ask it something.
 | `BELI_ALLOW_WRITES` | off | `1` turns on the 9 write tools |
 | `BELI_MIN_INTERVAL_MS` | `1000` | Minimum gap between requests. Beli throttles bursts |
 | `BELI_CACHE_TTL_MS` | `300000` | How long reads are cached (5 min) |
+| `BELI_REQUEST_TIMEOUT_MS` | `20000` | Give up on a single Beli request after this long |
 | `BELI_SESSION_FILE` | `~/.beli-mcp/session.json` | Where tokens live |
 | `BELI_EMAIL` / `BELI_PHONE` + `BELI_PASSWORD` | unset | Non-interactive login when the session expires |
 | `BELI_USER_AGENT` | an iPhone UA | Browser User-Agent sent to Beli |
@@ -187,8 +188,10 @@ everything else.
 *   **Pacing**: requests go out one at a time, at least a second apart, from one
     queue shared by every tool. Reads are cached for five minutes and the cache is
     cleared after any write.
-*   **Retries**: `429` and `503` back off (honouring `Retry-After`), as does a
-    stray `405` on a read, which Beli returns intermittently.
+*   **Retries**: `429` and `503` back off (honouring `Retry-After`, capped at
+    15 s). A stray `405` on a read is retried once, but only if it came back
+    fast: when Beli is struggling it stalls ~10 s and then answers `405`, and
+    retrying those only multiplies the wait. Every request gives up after 20 s.
 
 ### Tools
 

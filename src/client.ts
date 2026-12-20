@@ -15,6 +15,9 @@ export const HOSTS = {
 type Host = keyof typeof HOSTS;
 
 /** The API answers 403 to clients that don't send a browser User-Agent and an Origin. */
+/** Per-request cutoff. Override with BELI_REQUEST_TIMEOUT_MS. */
+const REQUEST_TIMEOUT_MS = Number(process.env.BELI_REQUEST_TIMEOUT_MS ?? 20_000);
+
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 
@@ -197,9 +200,12 @@ export class BeliClient {
     let refreshed = false;
     for (let attempt = 0; ; attempt++) {
       const token = auth ? (await this.ensureToken()).access : undefined;
+      const startedAt = Date.now();
       const res = await this.schedule(() =>
         fetch(url, {
           method,
+          // A stalled connection must not hang a tool forever. Beli answers in well under a second normally.
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           headers: {
             Accept: "application/json",
             "User-Agent": this.userAgent,
@@ -211,6 +217,11 @@ export class BeliClient {
           },
           body:
             opts.body === undefined ? undefined : opts.body instanceof FormData ? opts.body : JSON.stringify(opts.body),
+        }).catch((e: unknown) => {
+          if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
+            throw new BeliError(`Beli ${method} ${path} did not answer within ${REQUEST_TIMEOUT_MS / 1000}s; Beli may be having trouble, try again shortly.`);
+          }
+          throw e;
         }),
       );
 
@@ -220,9 +231,12 @@ export class BeliClient {
         refreshed = true;
         continue;
       }
-      if ((res.status === 429 || res.status === 503 || (res.status === 405 && method === "GET")) && attempt < 3) {
+      // A stray 405 on a read is retried once, but only if it came back fast: Beli also answers 405 after
+      // stalling ~10 s when it is struggling, and retrying those just multiplies the wait.
+      const fast405 = res.status === 405 && method === "GET" && attempt < 1 && Date.now() - startedAt < 5000;
+      if (((res.status === 429 || res.status === 503) && attempt < 3) || fast405) {
         const retryAfter = Number(res.headers.get("retry-after"));
-        await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 2000 * 2 ** attempt);
+        await sleep(Math.min(15_000, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 2000 * 2 ** attempt));
         continue;
       }
 
