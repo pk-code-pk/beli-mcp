@@ -267,10 +267,12 @@ that would be ignored.
     deletes and unfollows add `destructiveHint`.
 *   **No double posts.** `rank_place` refuses a place you've already ranked;
     `follow_user` and `unfollow_user` check the existing follow first.
-*   **No login loops.** The server reuses its saved session and never retries a
-    login on its own. Another project's account was deactivated after scripts
-    logged in repeatedly and burst requests; pacing every request through one
-    queue exists to avoid that traffic shape.
+*   **No login loops.** The server reuses its saved session. It logs in by itself
+    only if you chose to remember your password, and then at most once an hour,
+    so a changed password or an outage can't become a stream of logins. Another
+    project's account was deactivated after scripts logged in repeatedly and
+    burst requests; pacing every request through one queue exists to avoid that
+    traffic shape.
 *   **Your password stays yours.** It's sent only to Beli. It's stored only if you
     opt in, and then only in your OS keychain, never in a file or on a command line.
 
