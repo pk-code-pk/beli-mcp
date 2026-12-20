@@ -314,6 +314,26 @@ test("reservations: availability, many places, yours and the marketplace", async
   assert.equal(market.claimed_today[0].when, "Fri, Jan 15, 2027 8:00 PM");
 });
 
+test("release_schedule: exact drop time in the restaurant's zone, across DST", async () => {
+  const rule = await call("release_schedule", { business_id: 3 });
+  assert.equal(rule.known, true);
+  assert.equal(rule.platform, "Resy");
+  assert.equal(rule.date, undefined);
+  // Dinner Apr 10, 2099: 30 days back is Mar 11, 10:00 EDT (DST started Mar 8, 2099) = 14:00 UTC.
+  const spring = await call("release_schedule", { business_id: 3, date: "2099-04-10" });
+  assert.equal(spring.tables_release_at_utc, "2099-03-11T14:00:00.000Z");
+  assert.match(spring.tables_release_at, /Mar 11, 10:00 AM EDT/);
+  assert.equal(spring.already_open, false);
+  // Dinner Jan 30, 2099: Dec 31, 2098 at 10:00 EST = 15:00 UTC.
+  const winter = await call("release_schedule", { business_id: 3, date: "2099-01-30" });
+  assert.equal(winter.tables_release_at_utc, "2098-12-31T15:00:00.000Z");
+  const unknown = await call("release_schedule", { business_id: 1, date: "2099-01-30" });
+  assert.equal(unknown.known, false);
+  // check_availability surfaces the rule too.
+  const avail = await call("check_availability", { business_id: 3, date: "2099-01-15" });
+  assert.match(avail.release_rule, /30 days in advance/);
+});
+
 test("people, leaderboard, profile, notifications, referral", async () => {
   // Alice is already followed, so only Carol is suggested.
   const pymk = await call("people_you_may_know");

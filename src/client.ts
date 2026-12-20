@@ -513,10 +513,11 @@ export class BeliClient {
     return { byBusiness, platforms };
   }
 
-  /** When a place releases new reservations (Beli fills this for few places). */
-  async reservationReleaseTimes(businessId: number): Promise<Record<string, unknown>> {
-    const data = (await this.get("/api/reservation-release-time/", { business: businessId })) as { results?: Record<string, unknown> } | null;
-    return data?.results ?? {};
+  /** When a place releases new reservations, or null if Beli doesn't track it (most places). */
+  async reservationRelease(businessId: number): Promise<ReleaseRule | null> {
+    const data = (await this.get("/api/reservation-release-time/", { business: businessId })) as { results?: ReleaseRule | Record<string, never> } | null;
+    const r = data?.results as ReleaseRule | undefined;
+    return r && typeof r.number === "number" && r.unit && r.time ? r : null;
   }
 
   /** Reservations you booked through Beli. */
@@ -871,4 +872,15 @@ export type ReservationPosting = {
   status?: string;
   reservation_date?: string;
   reservation_time?: string;
+};
+
+export type ReleaseRule = {
+  unit: string; // "days" seen live; "weeks" and "months" handled too
+  number: number;
+  time: string; // "09:00:00", local to `timezone`
+  timezone?: string; // e.g. "US/Eastern"
+  platform?: string;
+  plain_text?: string;
+  subtract_day?: boolean;
+  business?: { id?: number; name?: string } | null;
 };

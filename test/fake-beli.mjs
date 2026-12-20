@@ -134,7 +134,12 @@ export function startFake() {
       for (const id of json.business_ids) all_results[`${id}_${json.date}_${json.time}_${json.table_size}`] = { timeslots: id === 3 ? sushiSlots : [], empty_state_text: "" };
       return send(200, { all_results, num_businesses_loaded: json.business_ids.length, reservation_platforms: { 3: { name: "OPENTABLE" } }, error_count: 0 });
     }
-    if (p === "/api/reservation-release-time/") return send(200, { results: {} });
+    // Sushi (3) releases 30 days ahead at 10:00 Eastern on Resy; nothing else is tracked.
+    if (p === "/api/reservation-release-time/") {
+      return send(200, { results: q("business") === "3"
+        ? { id: 7, business: { id: 3, name: "Sushi Nakazawa" }, unit: "days", number: 30, time: "10:00:00", timezone: "US/Eastern", platform: "Resy", plain_text: "Reservations open 30 days in advance at 10:00AM ET on Resy", subtract_day: false, status: "ACTIVE" }
+        : {} });
+    }
     if (p === "/api/business-res-booked-list/") return send(200, { upcoming: [], past: null });
     const posting = { id: 9, business: { id: 2, name: "Joe's Pizza", neighborhood: "West Village" }, num_persons: 4, table_type: "Indoor", status: "CLAIMED", reservation_date: "Fri, Jan 15, 2027", reservation_time: "8:00 PM" };
     if (p === "/api/reservation-posting/") return send(200, { count: q("claimed_by") ? 1 : 0, results: q("claimed_by") ? [posting] : [] });

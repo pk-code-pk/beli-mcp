@@ -10,7 +10,7 @@ const IMAGE_TYPES: Record<string, string> = {
   ".heic": "image/heic",
   ".webp": "image/webp",
 };
-import { BeliClient, type Business, type RankingRow, type ReservationPosting, type ReservationSlot } from "./client.js";
+import { BeliClient, type Business, type RankingRow, type ReleaseRule, type ReservationPosting, type ReservationSlot } from "./client.js";
 import {
   displayName,
   matchesFilter,
@@ -131,6 +131,38 @@ function bookingTerms(slots: ReservationSlot[]) {
 
 const HOW_TO_BOOK =
   "Open booking_link to finish on the restaurant's booking site, or book the same table in the Beli app. This server does not place bookings: every table needs a credit card or deposit, which only you should enter.";
+
+/** The UTC instant of a wall-clock time in an IANA zone (handles DST by iterating on the offset). */
+function zonedToUtc(y: number, mo: number, d: number, h: number, mi: number, tz: string): Date {
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  let t = guess;
+  for (let i = 0; i < 3; i++) {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+        .formatToParts(new Date(t))
+        .map((p) => [p.type, p.value]),
+    );
+    const shown = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute);
+    t += guess - shown;
+  }
+  return new Date(t);
+}
+
+/** When the tables for `date` (YYYY-MM-DD) are released under a rule. */
+function releaseFor(rule: ReleaseRule, date: string) {
+  const [y, mo, d] = date.split("-").map(Number);
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  const n = rule.number;
+  if (/week/i.test(rule.unit)) day.setUTCDate(day.getUTCDate() - 7 * n);
+  else if (/month/i.test(rule.unit)) day.setUTCMonth(day.getUTCMonth() - n);
+  else day.setUTCDate(day.getUTCDate() - n);
+  if (rule.subtract_day) day.setUTCDate(day.getUTCDate() - 1);
+  const [h, mi] = rule.time.split(":").map(Number);
+  const tz = rule.timezone || "America/New_York";
+  const at = zonedToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), h, mi, tz);
+  const local = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(at);
+  return { at, local, tz };
+}
 
 function slimPosting(p: ReservationPosting) {
   return {
@@ -740,7 +772,7 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
       const { id, note } = await resolvePlace(a);
       const [slots, release] = await Promise.all([
         beli.reservationSlots(id, a.date, a.party_size),
-        beli.reservationReleaseTimes(id).catch(() => ({})),
+        beli.reservationRelease(id).catch(() => null),
       ]);
       const inWindow = slots.filter((s) => {
         const m = slotMinutes(s);
@@ -761,7 +793,7 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
                 ? "Tables are open that day, but none in that time window. Widen after/before."
                 : "No open tables found. The place may be full, not take reservations online, or use a platform Beli can't see.",
             }),
-        ...(Object.keys(release).length ? { reservation_release: release } : {}),
+        ...(release?.plain_text ? { release_rule: release.plain_text } : {}),
       };
     },
   );
@@ -843,6 +875,47 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
           ...(priority.credits_available !== undefined ? { credits_available: priority.credits_available } : {}),
           ...(priority.subtitle ? { note: priority.subtitle } : {}),
         },
+      };
+    },
+  );
+
+  tool(
+    "release_schedule",
+    "When a hard-to-book restaurant releases its tables (e.g. Don Angie: 6 days ahead at 9:00 AM ET on Resy). Give a date and it works out exactly when that date's tables drop, in the restaurant's time zone, and whether that's already happened, so you can set a reminder. Beli tracks this for many hard-to-book places, not all.",
+    { ...placeRef, date: DATE.optional().describe("The date you want to dine, YYYY-MM-DD.") },
+    async (a) => {
+      const { id, note } = await resolvePlace(a);
+      const rule = await beli.reservationRelease(id);
+      if (!rule) {
+        return {
+          ...(note ? { note } : {}),
+          business_id: id,
+          known: false,
+          message: "Beli doesn't track when this place releases reservations. Use check_availability to look for open tables now.",
+        };
+      }
+      const base = {
+        ...(note ? { note } : {}),
+        business_id: id,
+        place: rule.business?.name,
+        known: true,
+        rule: rule.plain_text ?? `Reservations open ${rule.number} ${rule.unit} in advance at ${rule.time.slice(0, 5)}`,
+        ...(rule.platform ? { platform: rule.platform } : {}),
+      };
+      if (!a.date) return base;
+      checkDate(a.date);
+      const { at, local, tz } = releaseFor(rule, a.date);
+      const opened = at.getTime() <= Date.now();
+      return {
+        ...base,
+        date: a.date,
+        tables_release_at: local,
+        tables_release_at_utc: at.toISOString(),
+        timezone: tz,
+        already_open: opened,
+        tip: opened
+          ? "Those tables are already released. Run check_availability to see what's left."
+          : `Be ready a minute or two before ${local}; the best tables go fast.`,
       };
     },
   );
