@@ -10,7 +10,7 @@ const IMAGE_TYPES: Record<string, string> = {
   ".heic": "image/heic",
   ".webp": "image/webp",
 };
-import { BeliClient, type Business, type RankingRow } from "./client.js";
+import { BeliClient, type Business, type RankingRow, type ReleaseRule, type ReservationPosting, type ReservationSlot } from "./client.js";
 import {
   displayName,
   matchesFilter,
@@ -63,6 +63,119 @@ function wrap<A>(fn: (args: A) => Promise<unknown>) {
 const READ = { readOnlyHint: true, openWorldHint: true } as const;
 
 export const writesEnabled = () => /^(1|true|yes)$/i.test(process.env.BELI_ALLOW_WRITES ?? "");
+
+// ---------- reservation helpers ----------
+
+const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('Date as YYYY-MM-DD, e.g. "2026-12-27".');
+const TIME = z.string().regex(/^([01]?\d|2[0-3]):[0-5]\d$/);
+const PARTY = z.number().int().min(1).max(20).default(2).describe("Party size.");
+
+/** Reject dates in the past (in local time) with a clear message. */
+function checkDate(date: string): void {
+  const today = new Date();
+  const local = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  if (date < local) throw new Error(`${date} is in the past; give today (${local}) or a later date.`);
+}
+
+const stripHtml = (s: string): string =>
+  s.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+
+const PLATFORM: Record<string, string> = { OPENTABLE: "OpenTable", RESY: "Resy", SEVENROOMS: "SevenRooms", TOCK: "Tock", YELP: "Yelp" };
+const platformName = (p?: string): string | undefined => (p ? (PLATFORM[p.toUpperCase()] ?? p) : undefined);
+
+/** "2026-12-27 19:15:00" -> minutes since midnight. */
+const slotMinutes = (s: ReservationSlot): number => {
+  const m = /(\d{2}):(\d{2})/.exec(s.real_datetime_of_slot?.split(" ")[1] ?? s.real_datetime_of_slot ?? "");
+  return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+};
+const hhmm = (t: string): number => {
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + m;
+};
+
+/** One line per time, merging dining areas, so 70 raw slots read as a short list. */
+function groupSlots(slots: ReservationSlot[]) {
+  const byTime = new Map<string, ReservationSlot[]>();
+  for (const s of [...slots].sort((a, b) => slotMinutes(a) - slotMinutes(b))) {
+    const key = s.real_datetime_of_slot ?? s.time_display ?? "?";
+    byTime.set(key, [...(byTime.get(key) ?? []), s]);
+  }
+  return [...byTime.values()].map((group) => {
+    const first = group[0];
+    const seating = [...new Set(group.map((s) => s.dining_area_name || s.table_type_pill || s.environment).filter(Boolean))];
+    const link = group.find((s) => s.booking_url)?.booking_url;
+    return {
+      time: (first.time_display ?? "").toUpperCase().replace(/\s+/g, " "),
+      ...(seating.length ? { seating } : {}),
+      ...(link ? { booking_link: link } : {}),
+    };
+  });
+}
+
+/** What booking a place involves, from its slots (same for every slot in practice). */
+function bookingTerms(slots: ReservationSlot[]) {
+  const s = slots[0];
+  if (!s) return {};
+  const policy = (s.book_page_sections ?? [])
+    .filter((x) => /cancel|no.?show|deposit|payment/i.test(`${x.title} ${x.body}`))
+    .map((x) => stripHtml(x.body ?? ""))
+    .filter(Boolean)
+    .map((t) => (t.length > 400 ? `${t.slice(0, 400)}…` : t));
+  return {
+    platform: platformName(s.platform_name),
+    credit_card_required: Boolean(s.requires_credit_card || s.credit_card_hold_required),
+    ...(policy.length ? { cancellation_policy: policy.join(" ") } : {}),
+    ...(s.has_experiences ? { has_set_menus_or_experiences: true } : {}),
+  };
+}
+
+const HOW_TO_BOOK =
+  "Open booking_link to finish on the restaurant's booking site, or book the same table in the Beli app. This server does not place bookings: every table needs a credit card or deposit, which only you should enter.";
+
+/** The UTC instant of a wall-clock time in an IANA zone (handles DST by iterating on the offset). */
+function zonedToUtc(y: number, mo: number, d: number, h: number, mi: number, tz: string): Date {
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  let t = guess;
+  for (let i = 0; i < 3; i++) {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+        .formatToParts(new Date(t))
+        .map((p) => [p.type, p.value]),
+    );
+    const shown = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute);
+    t += guess - shown;
+  }
+  return new Date(t);
+}
+
+/** When the tables for `date` (YYYY-MM-DD) are released under a rule. */
+function releaseFor(rule: ReleaseRule, date: string) {
+  const [y, mo, d] = date.split("-").map(Number);
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  const n = rule.number;
+  if (/week/i.test(rule.unit)) day.setUTCDate(day.getUTCDate() - 7 * n);
+  else if (/month/i.test(rule.unit)) day.setUTCMonth(day.getUTCMonth() - n);
+  else day.setUTCDate(day.getUTCDate() - n);
+  if (rule.subtract_day) day.setUTCDate(day.getUTCDate() - 1);
+  const [h, mi] = rule.time.split(":").map(Number);
+  const tz = rule.timezone || "America/New_York";
+  const at = zonedToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), h, mi, tz);
+  const local = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(at);
+  return { at, local, tz };
+}
+
+function slimPosting(p: ReservationPosting) {
+  return {
+    reservation_id: p.id,
+    place: p.business?.name,
+    business_id: p.business?.id,
+    ...(p.business?.neighborhood ? { area: p.business.neighborhood } : {}),
+    when: [p.reservation_date, p.reservation_time].filter(Boolean).join(" ") || p.datetime,
+    party_size: p.num_persons,
+    ...(p.table_type ? { seating: p.table_type } : {}),
+    ...(p.status ? { status: p.status } : {}),
+  };
+}
 
 // ---------- registration ----------
 
@@ -639,6 +752,185 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
       const u = await resolveUser(beli, a.user);
       const [guides, items] = await Promise.all([beli.guides(u.id), beli.guideItems(u.id)]);
       return { user: u.name, count: guides.length, guides: trim(guides, a.limit), items: trim(items, a.limit) };
+    },
+  );
+
+  // ---------- reservations ----------
+
+  tool(
+    "check_availability",
+    "Open reservations at one restaurant on a date for a party size, through whichever booking platform it uses (OpenTable, Resy, SevenRooms, Tock). Returns each open time with seating options and a link to book it, plus card and cancellation terms. Narrow with after/before.",
+    {
+      ...placeRef,
+      date: DATE,
+      party_size: PARTY,
+      after: TIME.optional().describe('Only times at or after this, 24h "HH:MM", e.g. "18:00".'),
+      before: TIME.optional().describe('Only times at or before this, 24h "HH:MM", e.g. "21:30".'),
+    },
+    async (a) => {
+      checkDate(a.date);
+      const { id, note } = await resolvePlace(a);
+      const [slots, release] = await Promise.all([
+        beli.reservationSlots(id, a.date, a.party_size),
+        beli.reservationRelease(id).catch(() => null),
+      ]);
+      const inWindow = slots.filter((s) => {
+        const m = slotMinutes(s);
+        return (!a.after || m >= hhmm(a.after)) && (!a.before || m <= hhmm(a.before));
+      });
+      const times = groupSlots(inWindow);
+      return {
+        ...(note ? { note } : {}),
+        business_id: id,
+        place: slots[0]?.venue_name,
+        date: a.date,
+        party_size: a.party_size,
+        open_times: times.length,
+        ...(times.length
+          ? { ...bookingTerms(inWindow), times, how_to_book: HOW_TO_BOOK }
+          : {
+              message: slots.length
+                ? "Tables are open that day, but none in that time window. Widen after/before."
+                : "No open tables found. The place may be full, not take reservations online, or use a platform Beli can't see.",
+            }),
+        ...(release?.plain_text ? { release_rule: release.plain_text } : {}),
+      };
+    },
+  );
+
+  tool(
+    "find_tables",
+    "Which of several restaurants have a table near a time: checks up to 30 places in one go. Give business_ids, or source \"want_to_try\" to check your Want to Try list (filter it with city). Ideal for \"where can we get a table Saturday at 7 for 4?\".",
+    {
+      date: DATE,
+      time: TIME.describe('Target time, 24h "HH:MM", e.g. "19:00". Beli returns open tables around it.'),
+      party_size: PARTY,
+      business_ids: z.array(z.number().int()).max(30).optional().describe("Beli business ids to check."),
+      source: z.enum(["want_to_try"]).optional().describe("Check your Want to Try list instead of business_ids."),
+      city: filters.city,
+      max_places: z.number().int().min(1).max(30).default(20).describe("Most places to check from the source list."),
+    },
+    async (a) => {
+      checkDate(a.date);
+      const names = new Map<number, string>();
+      let ids = a.business_ids ?? [];
+      if (!ids.length) {
+        if (a.source !== "want_to_try") throw new Error('Give business_ids, or source: "want_to_try".');
+        const wtt = await beli.wantToTry(await beli.userId(), "RES");
+        const filtered = wtt.filter((w) => matchesFilter(w.business, { city: a.city }));
+        for (const w of filtered) names.set(w.business.id, w.business.name);
+        ids = filtered.map((w) => w.business.id).slice(0, a.max_places);
+        if (!ids.length) return { message: a.city ? `Nothing on your Want to Try list matches "${a.city}".` : "Your Want to Try list is empty." };
+      }
+      const results: { business_id: number; name?: string; slots: ReservationSlot[]; empty?: string }[] = [];
+      for (let i = 0; i < ids.length; i += 10) {
+        const chunk = ids.slice(i, i + 10);
+        const { byBusiness } = await beli.reservationSlotsMany(chunk, a.date, a.party_size, a.time);
+        for (const id of chunk) {
+          const r = byBusiness.get(id);
+          results.push({ business_id: id, name: names.get(id) ?? r?.slots[0]?.venue_name, slots: r?.slots ?? [], empty: r?.empty });
+        }
+      }
+      const target = hhmm(a.time);
+      const closest = (r: (typeof results)[number]) => Math.min(...r.slots.map((s) => Math.abs(slotMinutes(s) - target)));
+      const open = results.filter((r) => r.slots.length).sort((x, y) => closest(x) - closest(y));
+      return {
+        date: a.date,
+        time: a.time,
+        party_size: a.party_size,
+        checked: results.length,
+        with_tables: open.length,
+        places: open.map((r) => ({
+          business_id: r.business_id,
+          name: r.name,
+          ...bookingTerms(r.slots),
+          times: groupSlots(r.slots),
+        })),
+        ...(results.length > open.length
+          ? { no_tables: results.filter((r) => !r.slots.length).map((r) => r.name ?? r.business_id) }
+          : {}),
+        ...(open.length ? { how_to_book: HOW_TO_BOOK } : {}),
+      };
+    },
+  );
+
+  tool(
+    "my_reservations",
+    "Your reservations on Beli: upcoming tables booked through Beli, shared reservations you claimed, reservations you posted for others, and your reservation-sharing priority level and credits.",
+    { include_past: z.boolean().default(false).describe("Also list past bookings.") },
+    async (a) => {
+      const [booked, claimed, shared, priority] = await Promise.all([
+        beli.bookedReservations(!a.include_past),
+        beli.reservationPostings("claimed"),
+        beli.reservationPostings("shared"),
+        beli.reservationPriority().catch(() => ({}) as Record<string, unknown>),
+      ]);
+      return {
+        booked_upcoming: booked.upcoming,
+        ...(a.include_past ? { booked_past: booked.past } : {}),
+        claimed: claimed.map(slimPosting),
+        posted_by_you: shared.map(slimPosting),
+        sharing_priority: {
+          level: priority.priority,
+          ...(priority.credits_available !== undefined ? { credits_available: priority.credits_available } : {}),
+          ...(priority.subtitle ? { note: priority.subtitle } : {}),
+        },
+      };
+    },
+  );
+
+  tool(
+    "release_schedule",
+    "When a hard-to-book restaurant releases its tables (e.g. Don Angie: 6 days ahead at 9:00 AM ET on Resy). Give a date and it works out exactly when that date's tables drop, in the restaurant's time zone, and whether that's already happened, so you can set a reminder. Beli tracks this for many hard-to-book places, not all.",
+    { ...placeRef, date: DATE.optional().describe("The date you want to dine, YYYY-MM-DD.") },
+    async (a) => {
+      const { id, note } = await resolvePlace(a);
+      const rule = await beli.reservationRelease(id);
+      if (!rule) {
+        return {
+          ...(note ? { note } : {}),
+          business_id: id,
+          known: false,
+          message: "Beli doesn't track when this place releases reservations. Use check_availability to look for open tables now.",
+        };
+      }
+      const base = {
+        ...(note ? { note } : {}),
+        business_id: id,
+        place: rule.business?.name,
+        known: true,
+        rule: rule.plain_text ?? `Reservations open ${rule.number} ${rule.unit} in advance at ${rule.time.slice(0, 5)}`,
+        ...(rule.platform ? { platform: rule.platform } : {}),
+      };
+      if (!a.date) return base;
+      checkDate(a.date);
+      const { at, local, tz } = releaseFor(rule, a.date);
+      const opened = at.getTime() <= Date.now();
+      return {
+        ...base,
+        date: a.date,
+        tables_release_at: local,
+        tables_release_at_utc: at.toISOString(),
+        timezone: tz,
+        already_open: opened,
+        tip: opened
+          ? "Those tables are already released. Run check_availability to see what's left."
+          : `Be ready a minute or two before ${local}; the best tables go fast.`,
+      };
+    },
+  );
+
+  tool(
+    "shared_reservations",
+    "Beli's reservation marketplace: tables other members shared that you can claim right now, and the tables members claimed today. Claim them in the Beli app.",
+    { limit: limit(20) },
+    async (a) => {
+      const [claimable, today] = await Promise.all([beli.claimableReservations(), beli.reservationsClaimedToday()]);
+      return {
+        claimable_now: claimable.slice(0, a.limit).map(slimPosting),
+        ...(claimable.length ? {} : { note: "Nothing to claim right now. Your priority level (see my_reservations) decides how early you see shared tables." }),
+        claimed_today: today.slice(0, a.limit).map(slimPosting),
+      };
     },
   );
 

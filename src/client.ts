@@ -478,6 +478,86 @@ export class BeliClient {
   // ---------- one place ----------
 
   /** Score histogram: how Beli members' scores for a place are spread (20 buckets, 0-10). */
+  // ---------- reservations ----------
+
+  /** Bookable tables at one place on a date: one entry per slot and dining area. */
+  async reservationSlots(businessId: number, date: string, partySize: number): Promise<ReservationSlot[]> {
+    const data = (await this.get("/api/business-res-availability/", {
+      business: businessId,
+      date,
+      table_size: partySize,
+    })) as { results?: { timeslots?: ReservationSlot[] } } | null;
+    return data?.results?.timeslots ?? [];
+  }
+
+  /** Bookable tables near a time at several places at once (Beli checks them in parallel on its side). */
+  async reservationSlotsMany(
+    businessIds: number[],
+    date: string,
+    partySize: number,
+    time: string,
+  ): Promise<{ byBusiness: Map<number, { slots: ReservationSlot[]; empty?: string }>; platforms: Record<string, string> }> {
+    const data = (await this.raw("api", "POST", "/api/businesses-res-availability/", {
+      body: { business_ids: businessIds, date, table_size: partySize, time, use_now: false },
+    })) as {
+      all_results?: Record<string, { timeslots?: ReservationSlot[]; empty_state_text?: string }>;
+      reservation_platforms?: Record<string, { name?: string }>;
+    } | null;
+    const byBusiness = new Map<number, { slots: ReservationSlot[]; empty?: string }>();
+    for (const [key, v] of Object.entries(data?.all_results ?? {})) {
+      const id = Number(key.split("_")[0]);
+      if (Number.isFinite(id)) byBusiness.set(id, { slots: v.timeslots ?? [], empty: v.empty_state_text || undefined });
+    }
+    const platforms: Record<string, string> = {};
+    for (const [id, p] of Object.entries(data?.reservation_platforms ?? {})) if (p?.name) platforms[id] = p.name;
+    return { byBusiness, platforms };
+  }
+
+  /** When a place releases new reservations, or null if Beli doesn't track it (most places). */
+  async reservationRelease(businessId: number): Promise<ReleaseRule | null> {
+    const data = (await this.get("/api/reservation-release-time/", { business: businessId })) as { results?: ReleaseRule | Record<string, never> } | null;
+    const r = data?.results as ReleaseRule | undefined;
+    return r && typeof r.number === "number" && r.unit && r.time ? r : null;
+  }
+
+  /** Reservations you booked through Beli. */
+  async bookedReservations(upcomingOnly = true): Promise<{ upcoming: unknown[]; past: unknown[] }> {
+    const me = await this.userId();
+    const data = (await this.get("/api/business-res-booked-list/", {
+      user: me,
+      ...(upcomingOnly ? { upcoming_only: "true" } : {}),
+    })) as { upcoming?: unknown[] | null; past?: unknown[] | null } | null;
+    return { upcoming: data?.upcoming ?? [], past: data?.past ?? [] };
+  }
+
+  /** Shared reservations you claimed, and ones you posted for others. */
+  async reservationPostings(kind: "claimed" | "shared"): Promise<ReservationPosting[]> {
+    const me = await this.userId();
+    const query = kind === "claimed" ? { claimed_by: me, status: "CLAIMED" } : { user: me, include_canceled: "true" };
+    const data = (await this.get("/api/reservation-posting/", query)) as { results?: ReservationPosting[] } | null;
+    return data?.results ?? [];
+  }
+
+  /** Reservations other members shared that you can claim right now. */
+  async claimableReservations(): Promise<ReservationPosting[]> {
+    const me = await this.userId();
+    const data = (await this.get(`/api/available-reservations/${me}/`)) as { results?: ReservationPosting[] } | null;
+    return data?.results ?? [];
+  }
+
+  /** Shared reservations members claimed today: a live feed of what's being snapped up. */
+  async reservationsClaimedToday(): Promise<ReservationPosting[]> {
+    const me = await this.userId();
+    const data = (await this.get("/api/reservations-claimed-today/", { user: me })) as { results?: ReservationPosting[] } | null;
+    return data?.results ?? [];
+  }
+
+  /** Your reservation-sharing priority level and referral credits. */
+  async reservationPriority(): Promise<Record<string, unknown>> {
+    const me = await this.userId();
+    return ((await this.get("/api/res-priority-data/", { user: me })) as Record<string, unknown> | null) ?? {};
+  }
+
   async scoreHistogram(businessId: number): Promise<{ label?: string; count?: number }[]> {
     const data = (await this.get(`/api/business-histogram-data/${businessId}/`)) as {
       config?: { buckets?: { label?: string; count?: number }[] };
@@ -762,3 +842,45 @@ function listOf<T>(data: unknown): T[] {
   }
   return [];
 }
+
+export type ReservationSlot = {
+  platform_name?: string;
+  time_display?: string;
+  real_datetime_of_slot?: string;
+  num_persons?: number;
+  table_type_pill?: string | null;
+  dining_area_name?: string;
+  environment?: string;
+  requires_credit_card?: boolean;
+  credit_card_hold_required?: boolean;
+  payment_rule?: string;
+  has_experiences?: boolean;
+  booking_url?: string;
+  booking_restref_url?: string;
+  venue_name?: string;
+  book_page_sections?: { title?: string; body?: string }[];
+  cancellation_policy?: { type?: string } | null;
+};
+
+export type ReservationPosting = {
+  id: number;
+  business?: { id?: number; name?: string; neighborhood?: string; city?: string } | null;
+  datetime?: string;
+  tz?: string;
+  num_persons?: number;
+  table_type?: string | null;
+  status?: string;
+  reservation_date?: string;
+  reservation_time?: string;
+};
+
+export type ReleaseRule = {
+  unit: string; // "days" seen live; "weeks" and "months" handled too
+  number: number;
+  time: string; // "09:00:00", local to `timezone`
+  timezone?: string; // e.g. "US/Eastern"
+  platform?: string;
+  plain_text?: string;
+  subtract_day?: boolean;
+  business?: { id?: number; name?: string } | null;
+};

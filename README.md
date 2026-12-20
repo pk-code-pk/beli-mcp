@@ -48,7 +48,7 @@ shared wishlist for a group, taste overlap with a friend.
 
 ## Tools
 
-**40 tools**: 31 that read, 9 that write. Writes are off until you turn them on.
+**45 tools**: 36 that read, 9 that write. Writes are off until you turn them on.
 Every one has been run against a live Beli account.
 
 ### You and your lists
@@ -96,6 +96,24 @@ Every one has been run against a live Beli account.
 | `list_cities` / `list_cuisines` | Beli's cities (~28,000) and cuisine labels (~350) |
 | `get_notifications` | Your notifications, linked to any list they mention |
 | `get_referral_link` | Your invite link |
+
+### Reservations
+
+| Tool | Does |
+| :--- | :--- |
+| `check_availability` | Open tables at one place on a date for your party, via OpenTable, Resy, SevenRooms or Tock: each time, its seating, a booking link, and the card and cancellation terms |
+| `find_tables` | Which of up to 30 places have a table near a time. Pass ids, or check your whole Want to Try list |
+| `my_reservations` | Tables you booked through Beli, shared tables you claimed or posted, and your sharing priority and credits |
+| `shared_reservations` | Beli's marketplace: tables members shared that you can claim now, and what got claimed today |
+| `release_schedule` | When a hard-to-book place releases tables, and exactly when your date's tables drop, in the restaurant's time zone |
+
+Hard-to-book spots release tables on a schedule (Don Angie: 6 days ahead at
+9:00 AM ET on Resy). Ask "when can I book Don Angie for Jan 2?" and
+`release_schedule` answers "Sun Dec 27, 9:00 AM EST", so you can set a reminder.
+
+Booking stays with you. Every table we've seen needs a credit card or deposit, so
+the tools hand you the restaurant's booking link (or you book in the Beli app)
+instead of placing the booking themselves.
 
 ### Writes (opt-in)
 
@@ -282,7 +300,7 @@ that would be ignored.
 npm test
 ```
 
-24 end-to-end tests run the real CLI and MCP server over stdio against a fake Beli
+26 end-to-end tests run the real CLI and MCP server over stdio against a fake Beli
 backend ([`test/fake-beli.mjs`](test/fake-beli.mjs)) built from live response
 shapes, covering every tool: login and refresh, private profiles, `429`/`405`
 retries, the published-list vs guide split, multipart photo uploads, and the
