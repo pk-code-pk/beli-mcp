@@ -35,6 +35,8 @@ const WTT = {
   [ALICE]: [bm(ALICE, B.bakery)],
   [BOB]: [bm(BOB, B.bakery), bm(BOB, B.thai)],
 };
+const FOLLOWS = [{ id: 1, follower: ME, followed: ALICE, status: "ACTIVE" }];
+const PHOTOS = [];
 const USERS = {
   [ME]: { id: ME, username: "pran", full_name: "Pran Test", first_name: "Pran", public: true },
   [ALICE]: { id: ALICE, username: "alice_eats", full_name: "Alice Smith", first_name: "Alice", public: true, photo: "p.jpg" },
@@ -47,14 +49,21 @@ export const jwt = (userId, ttlSec) => `${b64({ alg: "none" })}.${b64({ user_id:
 export function startFake() {
   const log = [];
   let trendingHits = 0;
+  let aliceRankingHits = 0;
   // First access token expires inside the client's 60s skew, forcing a refresh.
   const state = { password: "hunter2", accessTtl: 30 };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     let body = "";
     for await (const c of req) body += c;
-    const json = body ? JSON.parse(body) : undefined;
-    log.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: json, auth: req.headers.authorization });
+    const contentType = req.headers["content-type"] ?? "";
+    let json;
+    try {
+      json = body && !contentType.startsWith("multipart/") ? JSON.parse(body) : undefined;
+    } catch {
+      json = undefined;
+    }
+    log.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: json, raw: body, contentType, auth: req.headers.authorization });
     const send = (code, data, headers = {}) => {
       res.writeHead(code, { "content-type": "application/json", ...headers });
       res.end(data === undefined ? "" : JSON.stringify(data));
@@ -82,6 +91,7 @@ export function startFake() {
     if (p === "/api/get-ranking/") {
       if (!q("user") || !q("category")) return send(400, "Missing parameters");
       if (q("user") === BOB) return send(403, { detail: "private" });
+      if (q("user") === ALICE && aliceRankingHits++ === 0) return send(405, "", { "retry-after": "1" });
       return send(200, { results: q("category") === "RES" ? RANKINGS[q("user")] ?? [] : [] });
     }
     if (p === "/api/get-bookmark/") return send(200, { Restaurants: WTT[q("user")] ?? [] });
@@ -182,6 +192,47 @@ export function startFake() {
       ] });
     }
     if (p === "/api/user/user-referral-link/") return send(200, { referral_link: "https://beliapp.co/test" });
+
+    // ---- writes: rankings, notes, follows, photos ----
+    if (p === "/api/add-ranking/" && req.method === "POST") {
+      const b = Object.values(B).find((x) => x.id === json.business_id);
+      const row = { ...rank(ME, b, 8.5, json.visit_dates), id: 5000 + json.business_id };
+      RANKINGS[ME].push(row);
+      return send(200, { results: { id: row.id, user: ME, business: b, value: json.value, category: json.category, visit_dates: json.visit_dates, score: 8.5 }, score: 8.5, feed_item_id: 77 });
+    }
+    if (p === "/api/process-add-ranking/" && req.method === "POST") return send(200, { clear_playlists: false, unlocked_playlist_access: false });
+    if ((m = p.match(/^\/api\/delete-ranking\/([^/]+)\/(\d+)\/$/)) && req.method === "PUT") {
+      RANKINGS[ME] = RANKINGS[ME].filter((r) => r.id !== Number(m[2]));
+      return send(200, { guide_items_removed: false });
+    }
+    if (p === "/api/data-user-business-text-new/" && req.method === "POST") return send(200, { status: "success", note_created: true });
+    if (p === "/api/follow/" && req.method === "GET") {
+      return send(200, { count: 0, results: FOLLOWS.filter((f) => f.follower === q("follower") && f.followed === q("followed")) });
+    }
+    if (p === "/api/follow/" && req.method === "POST") {
+      const edge = { id: FOLLOWS.length + 1, follower: json.follower, followed: json.followed, status: "ACTIVE" };
+      FOLLOWS.push(edge);
+      return send(201, edge);
+    }
+    if ((m = p.match(/^\/api\/follow\/(\d+)\/$/)) && req.method === "PUT") {
+      const edge = FOLLOWS.find((f) => f.id === Number(m[1]));
+      edge.status = "INACTIVE";
+      return send(200, edge);
+    }
+    if (p === "/api/user-business-photo/" && req.method === "GET") {
+      return send(200, { results: PHOTOS.filter((x) => x.user === q("user") && String(x.business) === q("business")) });
+    }
+    if (p === "/api/user-business-photo/" && req.method === "POST") {
+      const field = (name) => body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`))?.[1];
+      const photo = { id: 900 + PHOTOS.length, user: field("user"), business: Number(field("business")), description: field("description"), favorite_dish: field("favorite_dish") === "true", status: "ACTIVE", image: "https://photos.example/x.jpg", created_dt: "2026-12-20T00:00:00Z" };
+      PHOTOS.push(photo);
+      return send(201, { id: photo.id });
+    }
+    if ((m = p.match(/^\/api\/user-business-photo\/(\d+)\/$/)) && req.method === "PUT") {
+      const photo = PHOTOS.find((x) => x.id === Number(m[1]));
+      photo.status = json.status;
+      return send(200, photo);
+    }
 
     send(404, { detail: `fake: no route ${req.method} ${p}` });
   });

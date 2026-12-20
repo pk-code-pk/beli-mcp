@@ -2,7 +2,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -319,6 +319,72 @@ test("writes need BELI_ALLOW_WRITES=1, then add/remove work", async () => {
   const put = fake.log.findLast((x) => x.path === "/api/remove-bookmark/");
   assert.equal(put.query.supports_guide_item_cleanup, "true");
   assert.ok(!(await call("get_want_to_try")).places.some((p) => p.name === "New Spot"));
+});
+
+test("ranking, notes, follows and photos (writes on)", async () => {
+  // Still connected with BELI_ALLOW_WRITES=1 from the previous test.
+  const { tools } = await client.listTools();
+  for (const n of ["rank_place", "delete_ranking", "set_place_notes", "follow_user", "unfollow_user", "upload_photo", "delete_photo"]) {
+    const t = tools.find((x) => x.name === n);
+    assert.ok(t, `missing ${n}`);
+    assert.equal(t.annotations.readOnlyHint, false);
+  }
+  for (const n of ["delete_ranking", "unfollow_user", "delete_photo"]) assert.equal(tools.find((x) => x.name === n).annotations.destructiveHint, true);
+
+  // Rank by name, with a note; the app's sentiment seed and flags go out, then process-add-ranking.
+  const r = await call("rank_place", { name: "sushi nakazawa", sentiment: "liked", visit_date: "2026-12-18", notes: "omakase was unreal" });
+  assert.equal(r.ranked, true);
+  assert.equal(r.ranking_id, 5003);
+  assert.equal(r.score, 8.5);
+  assert.equal(r.place.name, "Sushi Nakazawa");
+  assert.equal(r.note_saved, true);
+  const add = fake.log.findLast((x) => x.path === "/api/add-ranking/");
+  assert.equal(add.query.playlists_v2, "true");
+  assert.equal(add.body.value, 2.5);
+  assert.deepEqual(add.body.visit_dates, ["2026-12-18"]);
+  assert.equal(add.body.user_id, ME);
+  assert.equal(add.body.version_supports_multi_category, true);
+  assert.ok(fake.log.some((x) => x.path === "/api/process-add-ranking/"));
+  const noteReq = fake.log.findLast((x) => x.path === "/api/data-user-business-text-new/");
+  assert.deepEqual(noteReq.body, { user: ME, business: 3, field_name: "NOTES", value: "omakase was unreal" });
+  assert.ok((await call("get_rankings")).places.some((x) => x.name === "Sushi Nakazawa"));
+
+  // Already ranked: refuse instead of double-posting.
+  assert.match((await call("rank_place", { business_id: 1, sentiment: "fine" })).error, /already ranked Thai Diner/);
+
+  const del = await call("delete_ranking", { business_id: 3 });
+  assert.deepEqual(del, { deleted: true, ranking_id: 5003, place: { business_id: 3, name: "Sushi Nakazawa", area: "West Village, Manhattan, New York", cuisines: ["Japanese", "Sushi"], price: "$$$$" }, score_was: 8.5 });
+  assert.equal(fake.log.findLast((x) => x.path.startsWith("/api/delete-ranking/")).method, "PUT");
+  assert.ok(!(await call("get_rankings")).places.some((x) => x.name === "Sushi Nakazawa"));
+  assert.match((await call("delete_ranking", { business_id: 3 })).error, /haven't ranked/);
+
+  assert.deepEqual(await call("set_place_notes", { business_id: 1, text: "get the khao soi" }), { saved: true, business_id: 1, text: "get the khao soi" });
+
+  // Follow edges: already following Alice; unfollow sends PUT with unfollow_dt; follow again POSTs.
+  assert.deepEqual(await call("follow_user", { user: "alice_eats" }), { following: true, already: true, user: "Alice Smith" });
+  assert.equal((await call("unfollow_user", { user: "alice_eats" })).following, false);
+  assert.ok(fake.log.findLast((x) => x.path === "/api/follow/1/").body.unfollow_dt);
+  assert.equal((await call("unfollow_user", { user: "alice_eats" })).already, true);
+  const f = await call("follow_user", { user: "alice_eats" });
+  assert.deepEqual(f, { following: true, user: "Alice Smith", user_id: "22222222-2222-4222-8222-222222222222" });
+  assert.deepEqual(fake.log.findLast((x) => x.path === "/api/follow/" && x.method === "POST").body, { follower: ME, followed: "22222222-2222-4222-8222-222222222222" });
+
+  // Photos: multipart upload with the app's fields, list, soft delete.
+  const img = join(env.HOME, "dish.jpg");
+  await writeFile(img, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]));
+  const up = await call("upload_photo", { business_id: 3, image_path: img, caption: "uni", favorite_dish: true });
+  assert.equal(up.uploaded, true);
+  const post = fake.log.findLast((x) => x.path === "/api/user-business-photo/" && x.method === "POST");
+  assert.match(post.contentType, /^multipart\/form-data; boundary=/);
+  assert.match(post.raw, /name="image"; filename="dish.jpg"\r\nContent-Type: image\/jpeg/);
+  assert.match(post.raw, /name="user"\r\n\r\n11111111-1111-4111-8111-111111111111/);
+  const listed = await call("list_my_photos", { business_id: 3 });
+  assert.equal(listed.count, 1);
+  assert.deepEqual(listed.photos[0], { photo_id: up.photo_id, caption: "uni", favorite_dish: true, added: "2026-12-20", url: "https://photos.example/x.jpg" });
+  assert.deepEqual(await call("delete_photo", { photo_id: up.photo_id }), { deleted: true, photo_id: up.photo_id });
+  assert.deepEqual(fake.log.findLast((x) => x.path === `/api/user-business-photo/${up.photo_id}/`).body, { status: "DELETED" });
+  assert.equal((await call("list_my_photos", { business_id: 3 })).count, 0);
+  assert.match((await call("upload_photo", { business_id: 3, image_path: join(env.HOME, "notes.txt") })).error, /Unsupported image type/);
 });
 
 test("cli whoami, tools and logout", async () => {

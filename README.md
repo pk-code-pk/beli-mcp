@@ -47,7 +47,14 @@ An unofficial [MCP](https://modelcontextprotocol.io) server for **Beli**, the re
 | `shared_meals` | Meals you've logged together with a friend |
 | `get_notifications` | Your notifications, newest first, with links to any list they mention |
 | `get_referral_link` | Your personal invite link |
-| `add_want_to_try` / `remove_want_to_try` | **Off by default.** Enable with `BELI_ALLOW_WRITES=1` |
+| `list_my_photos` | Your photos at a place (or a friend's), with photo ids |
+| `add_want_to_try` / `remove_want_to_try` | Add or remove a Want to Try place. **Write** |
+| `rank_place` / `delete_ranking` | Rank a place (liked, fine or disliked; Beli computes the 0-10 score), with an optional visit date and note; or remove a ranking. **Write**: ranking posts to your feed |
+| `set_place_notes` | Write or clear your note on a place. **Write** |
+| `follow_user` / `unfollow_user` | Follow or unfollow someone. **Write**: following notifies them |
+| `upload_photo` / `delete_photo` | Upload a photo of a place from a local file, or delete one. **Write**: photos appear on the place's page |
+
+**Write tools are off by default.** Set `BELI_ALLOW_WRITES=1` to turn them on.
 
 Friends can be referred to by username (`alice_eats` or `@alice_eats`), by name (`Alice`), or by user id. The server looks in the people you follow first.
 
@@ -98,7 +105,7 @@ If your Beli account has no password (for example, you only ever signed in with 
 claude mcp add beli -- node /absolute/path/to/beli-mcp/dist/cli.js
 ```
 
-To allow Claude to add and remove Want to Try places, add `"env": { "BELI_ALLOW_WRITES": "1" }` to the Claude Desktop entry, or pass `-e BELI_ALLOW_WRITES=1` to `claude mcp add`.
+To turn on the write tools (Want to Try, rankings, notes, follows and photos), add `"env": { "BELI_ALLOW_WRITES": "1" }` to the Claude Desktop entry, or pass `-e BELI_ALLOW_WRITES=1` to `claude mcp add`.
 
 Restart the client and ask it something.
 

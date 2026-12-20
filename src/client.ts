@@ -206,9 +206,11 @@ export class BeliClient {
             Origin: "capacitor://localhost",
             Referer: "capacitor://localhost/",
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
+            // A FormData body sets its own multipart Content-Type with the boundary.
+            ...(opts.body !== undefined && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
           },
-          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+          body:
+            opts.body === undefined ? undefined : opts.body instanceof FormData ? opts.body : JSON.stringify(opts.body),
         }),
       );
 
@@ -218,7 +220,7 @@ export class BeliClient {
         refreshed = true;
         continue;
       }
-      if ((res.status === 429 || res.status === 503) && attempt < 3) {
+      if ((res.status === 429 || res.status === 503 || (res.status === 405 && method === "GET")) && attempt < 3) {
         const retryAfter = Number(res.headers.get("retry-after"));
         await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 2000 * 2 ** attempt);
         continue;
@@ -486,6 +488,101 @@ export class BeliClient {
     });
   }
 
+  /**
+   * Rank a place the way the app does: add-ranking, then process-add-ranking for side
+   * effects (non-fatal). `value` is the sentiment seed; Beli computes the 0-10 score.
+   */
+  async addRanking(args: {
+    businessId: number;
+    category?: string;
+    sentiment: Sentiment;
+    visitDate?: string;
+    taggedUsers?: string[];
+  }): Promise<AddRankingResult> {
+    const now = new Date();
+    const visitDate = args.visitDate ?? localDate(now);
+    const body = {
+      category: args.category ?? "RES",
+      user_id: await this.userId(),
+      business_id: args.businessId,
+      value: SENTIMENT_VALUE[args.sentiment],
+      tagged_users: args.taggedUsers ?? [],
+      local_datetime: now.toISOString(),
+      utc_offset: now.getTimezoneOffset(),
+      visit_dates: [visitDate],
+      visit_date_on_rank: visitDate,
+      rank_button_source: null,
+      overall_rank_count: 1,
+      ...RANKING_FLAGS,
+    };
+    const res = (await this.raw("api", "POST", "/api/add-ranking/", { query: { playlists_v2: "true" }, body })) as AddRankingResult;
+    await this.raw("api", "POST", "/api/process-add-ranking/", { body }).catch(() => null);
+    return res;
+  }
+
+  /** Soft-delete one of your rankings (the app sends a PUT with an empty body). */
+  async deleteRanking(rankingId: number): Promise<unknown> {
+    return this.raw("api", "PUT", `/api/delete-ranking/${await this.userId()}/${rankingId}/`, { body: {} });
+  }
+
+  /** Set the written note ("review text") on a place you've ranked. */
+  async setNote(businessId: number, text: string): Promise<unknown> {
+    return this.raw("api", "POST", "/api/data-user-business-text-new/", {
+      body: { user: await this.userId(), business: businessId, field_name: "NOTES", value: text },
+    });
+  }
+
+  /** The follow edge from you to someone, if one exists. */
+  async followEdge(followed: string): Promise<{ id: number; status?: string } | null> {
+    const rows = listOf<{ id: number; status?: string }>(
+      await this.raw("api", "GET", "/api/follow/", { query: { follower: await this.userId(), followed }, cache: false }),
+    );
+    return rows.find((r) => r.status !== "INACTIVE") ?? null;
+  }
+
+  async follow(followed: string): Promise<unknown> {
+    return this.raw("api", "POST", "/api/follow/", { body: { follower: await this.userId(), followed } });
+  }
+
+  async unfollow(edgeId: number): Promise<unknown> {
+    return this.raw("api", "PUT", `/api/follow/${edgeId}/`, { body: { unfollow_dt: new Date().toISOString() } });
+  }
+
+  /** Your photos at a place (or someone else's with `user`). */
+  async photos(businessId: number, user?: string): Promise<PhotoRecord[]> {
+    return listOf<PhotoRecord>(
+      await this.raw("api", "GET", "/api/user-business-photo/", {
+        query: { user: user ?? (await this.userId()), business: businessId },
+        cache: false,
+      }),
+    );
+  }
+
+  /** Upload a photo for a place (multipart, as the app does). Returns the new photo id. */
+  async uploadPhoto(args: {
+    businessId: number;
+    image: Uint8Array;
+    filename: string;
+    mime: string;
+    caption?: string;
+    favoriteDish?: boolean;
+    order?: number;
+  }): Promise<{ id: number }> {
+    const fd = new FormData();
+    fd.set("image", new Blob([new Uint8Array(args.image)], { type: args.mime }), args.filename);
+    fd.set("business", String(args.businessId));
+    fd.set("user", await this.userId());
+    fd.set("description", args.caption ?? "");
+    fd.set("order", String(args.order ?? 0));
+    fd.set("favorite_dish", args.favoriteDish ? "true" : "false");
+    return (await this.raw("api", "POST", "/api/user-business-photo/", { body: fd })) as { id: number };
+  }
+
+  /** Soft-delete a photo (status DELETED), as the app does. */
+  async deletePhoto(photoId: number): Promise<unknown> {
+    return this.raw("api", "PUT", `/api/user-business-photo/${photoId}/`, { body: { status: "DELETED" } });
+  }
+
   async removeWantToTry(businessId: number, category = "RES"): Promise<unknown> {
     return this.raw("api", "PUT", "/api/remove-bookmark/", {
       query: { supports_guide_item_cleanup: "true" },
@@ -493,6 +590,43 @@ export class BeliClient {
     });
   }
 }
+
+/** The app's three-way verdict on a visit, and the seed value it sends for each. */
+export type Sentiment = "liked" | "fine" | "disliked";
+export const SENTIMENT_VALUE: Record<Sentiment, number> = { liked: 2.5, fine: 1.5, disliked: 0.5 };
+
+/** Constant capability flags the app sends with every ranking. */
+const RANKING_FLAGS = {
+  version_supports_multi_category: true,
+  has_access_multi_category: false,
+  has_new_challenge_share_page: true,
+  has_new_streak_share_page: true,
+  has_non_challenge_annual_milestones: true,
+  has_new_milestone_share_page: true,
+  supports_featured_list_challenges: true,
+  supports_process_ranking_share_profile: true,
+};
+
+/** YYYY-MM-DD in the machine's local time zone. */
+const localDate = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+export type AddRankingResult = {
+  results?: { id: number; business?: Business; score?: number | null; visit_dates?: string[] };
+  score?: number | null;
+  feed_item_id?: number | null;
+  [k: string]: unknown;
+};
+
+export type PhotoRecord = {
+  id: number;
+  image?: string | null;
+  description?: string | null;
+  favorite_dish?: boolean | string;
+  status?: string;
+  created_dt?: string;
+  [k: string]: unknown;
+};
 
 /** Query flags the app sends to the guide endpoints; without them Beli answers empty or 400. */
 const GUIDE_FLAGS = {

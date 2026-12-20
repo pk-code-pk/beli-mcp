@@ -1,5 +1,15 @@
+import { readFile } from "node:fs/promises";
+import { basename, extname } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+
+const IMAGE_TYPES: Record<string, string> = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".heic": "image/heic",
+  ".webp": "image/webp",
+};
 import { BeliClient, type Business, type RankingRow } from "./client.js";
 import {
   displayName,
@@ -790,6 +800,30 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
     referral_link: await beli.referralLink(),
   }));
 
+  tool(
+    "list_my_photos",
+    "Your photos at a place (or a friend's with user), with photo ids for delete_photo.",
+    { ...placeRef, user: userRef },
+    async (a) => {
+      const { id, note } = await resolvePlace(a);
+      const u = await resolveUser(beli, a.user);
+      const photos = (await beli.photos(id, u.id)).filter((p) => p.status !== "DELETED");
+      return {
+        ...(note ? { note } : {}),
+        user: u.name,
+        business_id: id,
+        count: photos.length,
+        photos: photos.map((p) => ({
+          photo_id: p.id,
+          ...(p.description ? { caption: p.description } : {}),
+          ...(p.favorite_dish === true || p.favorite_dish === "true" ? { favorite_dish: true } : {}),
+          ...(p.created_dt ? { added: String(p.created_dt).slice(0, 10) } : {}),
+          ...(p.image ? { url: p.image } : {}),
+        })),
+      };
+    },
+  );
+
   // ---------- writes (opt-in) ----------
 
   if (writesEnabled()) {
@@ -819,6 +853,144 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
       async (a) => {
         await beli.removeWantToTry(a.business_id, a.category);
         return { removed: true, business_id: a.business_id };
+      },
+      { ...WRITE, destructiveHint: true },
+    );
+
+    // ----- rankings and notes -----
+
+    tool(
+      "rank_place",
+      "Rank a place you've been to (adds it to your Been list and posts to your feed, as the app does). Give how it was: liked, fine or disliked; Beli works out the 0-10 score. Optionally a visit date and a written note.",
+      {
+        ...placeRef,
+        sentiment: z.enum(["liked", "fine", "disliked"]).describe("How it was: liked (green), fine (yellow) or disliked (red)."),
+        visit_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("YYYY-MM-DD; defaults to today."),
+        notes: z.string().max(2000).optional().describe("Optional written review to attach."),
+        category,
+      },
+      async (a) => {
+        const { id, note } = await resolvePlace(a);
+        const mine = (await beli.rankings(await beli.userId(), a.category)).find((r) => r.business.id === id);
+        if (mine) {
+          throw new Error(
+            `You've already ranked ${mine.business.name} (${roundScore(mine.score)}). Use delete_ranking first to re-rank it.`,
+          );
+        }
+        const r = await beli.addRanking({ businessId: id, category: a.category, sentiment: a.sentiment, visitDate: a.visit_date });
+        let noteSaved: boolean | string | undefined;
+        if (a.notes) {
+          noteSaved = await beli.setNote(id, a.notes).then(
+            () => true,
+            (e) => `ranking saved, but the note failed: ${e instanceof Error ? e.message.slice(0, 100) : e}`,
+          );
+        }
+        return {
+          ...(note ? { note } : {}),
+          ranked: true,
+          ranking_id: r.results?.id,
+          place: r.results?.business ? slimBusiness(r.results.business) : { business_id: id },
+          score: roundScore(r.score ?? r.results?.score ?? null),
+          visit_dates: r.results?.visit_dates,
+          ...(noteSaved !== undefined ? { note_saved: noteSaved } : {}),
+        };
+      },
+      WRITE,
+    );
+
+    tool(
+      "delete_ranking",
+      "Remove one of your rankings (takes the place off your Been list, along with its score). Find it by business_id or name.",
+      { ...placeRef, category },
+      async (a) => {
+        const { id } = await resolvePlace(a);
+        const mine = (await beli.rankings(await beli.userId(), a.category)).find((r) => r.business.id === id);
+        if (!mine) throw new Error(`You haven't ranked business ${id} in category ${a.category}.`);
+        await beli.deleteRanking(mine.id);
+        return { deleted: true, ranking_id: mine.id, place: slimBusiness(mine.business), score_was: roundScore(mine.score) };
+      },
+      { ...WRITE, destructiveHint: true },
+    );
+
+    tool(
+      "set_place_notes",
+      "Write or replace your note (written review) on a place. An empty string clears it.",
+      { ...placeRef, text: z.string().max(2000) },
+      async (a) => {
+        const { id, note } = await resolvePlace(a);
+        await beli.setNote(id, a.text);
+        return { ...(note ? { note } : {}), saved: true, business_id: id, text: a.text };
+      },
+      WRITE,
+    );
+
+    // ----- following -----
+
+    tool(
+      "follow_user",
+      "Follow someone on Beli (they get notified, as with the app).",
+      { user: z.string().describe("Username, name or user id (find_people helps).") },
+      async (a) => {
+        const u = await resolveUser(beli, a.user);
+        if (u.isMe) throw new Error("That's you.");
+        if (await beli.followEdge(u.id)) return { following: true, already: true, user: u.name };
+        await beli.follow(u.id);
+        return { following: true, user: u.name, user_id: u.id };
+      },
+      WRITE,
+    );
+
+    tool(
+      "unfollow_user",
+      "Stop following someone on Beli.",
+      { user: z.string().describe("Username, name or user id.") },
+      async (a) => {
+        const u = await resolveUser(beli, a.user);
+        const edge = await beli.followEdge(u.id);
+        if (!edge) return { following: false, already: true, user: u.name };
+        await beli.unfollow(edge.id);
+        return { following: false, user: u.name, user_id: u.id };
+      },
+      { ...WRITE, destructiveHint: true },
+    );
+
+    // ----- photos -----
+
+    tool(
+      "upload_photo",
+      "Upload a photo of a place from a file on this computer (JPEG, PNG, HEIC or WebP, up to 15 MB). It appears on your profile and the place's page. Optional caption and favourite-dish flag.",
+      {
+        ...placeRef,
+        image_path: z.string().describe("Absolute path to the image file."),
+        caption: z.string().max(500).optional().describe("Caption, e.g. the dish name."),
+        favorite_dish: z.boolean().default(false).describe("Mark it as a favourite dish."),
+      },
+      async (a) => {
+        const mime = IMAGE_TYPES[extname(a.image_path).toLowerCase()];
+        if (!mime) throw new Error(`Unsupported image type: ${extname(a.image_path) || "(none)"}. Use JPEG, PNG, HEIC or WebP.`);
+        const image = await readFile(a.image_path);
+        if (image.byteLength > 15 * 1024 * 1024) throw new Error("Image is over 15 MB.");
+        const { id, note } = await resolvePlace(a);
+        const r = await beli.uploadPhoto({
+          businessId: id,
+          image,
+          filename: basename(a.image_path),
+          mime,
+          caption: a.caption,
+          favoriteDish: a.favorite_dish,
+        });
+        return { ...(note ? { note } : {}), uploaded: true, photo_id: r?.id, business_id: id };
+      },
+      WRITE,
+    );
+
+    tool(
+      "delete_photo",
+      "Delete one of your photos by photo_id (from list_my_photos or upload_photo).",
+      { photo_id: z.number().int() },
+      async (a) => {
+        await beli.deletePhoto(a.photo_id);
+        return { deleted: true, photo_id: a.photo_id };
       },
       { ...WRITE, destructiveHint: true },
     );
