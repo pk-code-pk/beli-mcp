@@ -7,6 +7,10 @@
  * Beli can change any of this without notice.
  */
 import { decodeJwt, isExpired, loadSession, saveSession, type Session } from "./session.js";
+import { loadPassword } from "./keychain.js";
+
+/** Minimum gap between automatic re-logins: one failure must never become a login loop. */
+const AUTO_LOGIN_COOLDOWN_MS = 60 * 60_000;
 
 export const HOSTS = {
   onboard: process.env.BELI_ONBOARD_URL ?? "https://backoffice-service-onboarding-t57o3dxfca-nn.a.run.app",
@@ -117,7 +121,15 @@ export class BeliClient {
     if (!data?.access || !data.refresh) throw new BeliError("Login failed: Beli returned no tokens.");
     const userId = decodeJwt(data.access).user_id;
     if (!userId) throw new BeliError("Login failed: could not read your user id from the token.");
-    this.session = { access: data.access, refresh: data.refresh, userId, savedAt: new Date().toISOString() };
+    const prev = this.session;
+    this.session = {
+      access: data.access,
+      refresh: data.refresh,
+      userId,
+      savedAt: new Date().toISOString(),
+      identifier: id,
+      ...(prev?.lastAutoLogin ? { lastAutoLogin: prev.lastAutoLogin } : {}),
+    };
     this.loaded = true;
     await saveSession(this.session);
     return this.session;
@@ -160,7 +172,44 @@ export class BeliClient {
     const ident = process.env.BELI_EMAIL ?? process.env.BELI_PHONE;
     if (ident && process.env.BELI_PASSWORD) return this.login(ident, process.env.BELI_PASSWORD);
 
+    // Opt-in fallback: a password remembered in the OS keychain at `beli-mcp login`.
+    const relogged = await this.autoLogin();
+    if (relogged) return relogged;
+
     throw new NotLoggedInError(s ? "your saved session expired" : "no saved session");
+  }
+
+  /**
+   * Log in again with the keychain password, if one was remembered. Rate-limited to once an hour and
+   * recorded in the session file, so a wrong password or a Beli outage can't turn into repeated logins.
+   */
+  private async autoLogin(): Promise<Session | null> {
+    const s = this.session;
+    if (!s?.identifier) return null;
+    const last = s.lastAutoLogin ? Date.parse(s.lastAutoLogin) : 0;
+    if (Date.now() - last < AUTO_LOGIN_COOLDOWN_MS) return null;
+    const password = await loadPassword(s.identifier);
+    if (!password) return null;
+    s.lastAutoLogin = new Date().toISOString();
+    await saveSession(s);
+    try {
+      return await this.login(s.identifier, password);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Renew now with the remembered password (the `beli-mcp refresh` command). Ignores the cooldown. */
+  async renewWithKeychain(): Promise<Session> {
+    if (!this.loaded) {
+      this.session = await loadSession();
+      this.loaded = true;
+    }
+    const s = this.session;
+    if (!s?.identifier) throw new NotLoggedInError("no remembered login: run `beli-mcp login` and choose to remember it");
+    const password = await loadPassword(s.identifier);
+    if (!password) throw new NotLoggedInError("no password in the keychain: run `beli-mcp login` and choose to remember it");
+    return this.login(s.identifier, password);
   }
 
   async userId(): Promise<string> {

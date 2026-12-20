@@ -127,11 +127,24 @@ npm install && npm run build
 npm run login
 ```
 
-Enter your Beli email (or phone as `+15551234567`) and password. The password goes
-only to Beli and is **never saved**: only the session tokens are, to
-`~/.beli-mcp/session.json`, readable only by you. A session lasts about 7 days;
-run `npm run login` again after that. `node dist/cli.js whoami` checks it and
-`node dist/cli.js logout` deletes it.
+Enter your Beli email (or phone as `+15551234567`) and password. The session
+tokens go to `~/.beli-mcp/session.json`, readable only by you.
+
+Beli's session lasts 7 days and can't be extended by refreshing. So login asks
+one question: **remember your password in the system keychain?** Say yes and
+beli-mcp logs itself back in when the week runs out, so you never log in again.
+The password goes to the macOS Keychain (or GNOME Keyring / KWallet on Linux),
+never to a file. Say no and nothing is stored; run `npm run login` again
+after 7 days.
+
+| Command | What it does |
+| :--- | :--- |
+| `node dist/cli.js whoami` | Shows the account, when the session ends, and whether it renews itself |
+| `node dist/cli.js refresh` | Renews the session now with the remembered password |
+| `node dist/cli.js logout` | Deletes the session **and** the remembered password |
+
+Automatic re-login happens at most once an hour, so a changed password or a Beli
+outage can never turn into a stream of login attempts.
 
 If your Beli account only ever signed in with a text code, set a password in the
 app first.
@@ -172,6 +185,8 @@ Leave out `env` to stay read-only. Restart the client and ask it something.
 | `BELI_REQUEST_TIMEOUT_MS` | `20000` | Give up on a single Beli request after this long |
 | `BELI_SESSION_FILE` | `~/.beli-mcp/session.json` | Where tokens live |
 | `BELI_EMAIL` / `BELI_PHONE` + `BELI_PASSWORD` | unset | Non-interactive login when the session expires |
+| `BELI_REMEMBER` | ask | `1` or `0` answers the keychain question without a prompt |
+| `BELI_NO_KEYCHAIN` | off | `1` never touches the system keychain |
 | `BELI_USER_AGENT` | an iPhone UA | Browser User-Agent sent to Beli |
 
 ## How It Works
@@ -256,7 +271,8 @@ that would be ignored.
     login on its own. Another project's account was deactivated after scripts
     logged in repeatedly and burst requests; pacing every request through one
     queue exists to avoid that traffic shape.
-*   **Your password stays yours.** It's sent only to Beli and never written down.
+*   **Your password stays yours.** It's sent only to Beli. It's stored only if you
+    opt in, and then only in your OS keychain, never in a file or on a command line.
 
 ## Tests
 
@@ -264,7 +280,7 @@ that would be ignored.
 npm test
 ```
 
-23 end-to-end tests run the real CLI and MCP server over stdio against a fake Beli
+24 end-to-end tests run the real CLI and MCP server over stdio against a fake Beli
 backend ([`test/fake-beli.mjs`](test/fake-beli.mjs)) built from live response
 shapes, covering every tool: login and refresh, private profiles, `429`/`405`
 retries, the published-list vs guide split, multipart photo uploads, and the

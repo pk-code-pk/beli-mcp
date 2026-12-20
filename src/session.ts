@@ -3,14 +3,19 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 /**
- * Only tokens are stored, never your password. The refresh token lasts about
- * 7 days; after that you run `beli-mcp login` again.
+ * Only tokens live in this file, never your password. The refresh token lasts about 7 days. If you
+ * chose "remember" at login, the password sits in the OS keychain (see keychain.ts) and the server logs
+ * in again by itself when the refresh token runs out; otherwise you run `beli-mcp login` again.
  */
 export type Session = {
   access: string;
   refresh: string;
   userId: string;
   savedAt: string;
+  /** Email or phone used to log in: the keychain account name for automatic re-login. */
+  identifier?: string;
+  /** Last automatic re-login, so a failing one can never loop. */
+  lastAutoLogin?: string;
 };
 
 export const sessionPath = (): string =>

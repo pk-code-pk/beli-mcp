@@ -37,6 +37,7 @@ before(async () => {
     BELI_API_URL: fake.url,
     BELI_ONBOARD_URL: fake.url,
     BELI_MIN_INTERVAL_MS: "0",
+    BELI_NO_KEYCHAIN: "1", // never touch the real system keychain from tests
   };
 });
 
@@ -67,12 +68,19 @@ test("login saves tokens only, with private permissions", async () => {
   });
   assert.match(stdout, /Logged in as Pran Test \(@pran\)/);
   const saved = JSON.parse(await readFile(env.BELI_SESSION_FILE, "utf8"));
-  assert.deepEqual(Object.keys(saved).sort(), ["access", "refresh", "savedAt", "userId"]);
+  // The login name is kept so a remembered keychain password can renew the session; never the password.
+  assert.deepEqual(Object.keys(saved).sort(), ["access", "identifier", "refresh", "savedAt", "userId"]);
+  assert.equal(saved.identifier, "+1 (555) 000-1111");
   assert.equal(saved.userId, ME);
   assert.ok(!JSON.stringify(saved).includes("hunter2"));
   assert.equal((await stat(env.BELI_SESSION_FILE)).mode & 0o777, 0o600);
   const phoneLogin = fake.log.find((r) => r.path === "/api/token/" && r.body.phone_no);
   assert.equal(phoneLogin.body.phone_no, "+15550001111");
+});
+
+test("refresh without a remembered password explains what to do", async () => {
+  const r = await run(process.execPath, [CLI, "refresh"], { env }).catch((e) => e);
+  assert.match(`${r.stdout ?? ""}${r.stderr ?? ""}${r.message ?? ""}`, /remember/i);
 });
 
 test("read-only by default: write tools hidden", async () => {
