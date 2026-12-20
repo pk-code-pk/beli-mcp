@@ -480,26 +480,6 @@ export class BeliClient {
   /** Score histogram: how Beli members' scores for a place are spread (20 buckets, 0-10). */
   // ---------- reservations ----------
 
-  /** Your table-release alerts (Beli pings you just before the tables for a date are released). */
-  async tableAlerts(): Promise<TableAlert[]> {
-    const me = await this.userId();
-    const data = (await this.get("/api/reservation-reminder/", { user: me })) as { results?: TableAlert[] } | null;
-    return data?.results ?? [];
-  }
-
-  /**
-   * Ask Beli to notify you just before the tables for `date` are released. Only works for places whose
-   * release schedule Beli knows; for others Beli answers 200 with no body and stores nothing.
-   */
-  async createTableAlert(businessId: number, date: string): Promise<TableAlert | null> {
-    const me = await this.userId();
-    const data = (await this.raw("api", "POST", "/api/reservation-reminder/", {
-      body: { user: me, business: businessId, reservation_date: date },
-    })) as TableAlert | null;
-    this.cache.clear();
-    return data && typeof data === "object" && "id" in data ? data : null;
-  }
-
   /** Bookable tables at one place on a date: one entry per slot and dining area. */
   async reservationSlots(businessId: number, date: string, partySize: number): Promise<ReservationSlot[]> {
     const data = (await this.get("/api/business-res-availability/", {
@@ -891,12 +871,4 @@ export type ReservationPosting = {
   status?: string;
   reservation_date?: string;
   reservation_time?: string;
-};
-
-export type TableAlert = {
-  id: number;
-  reservation_release?: { id?: number; business?: { id?: number; name?: string }; plain_text?: string; platform?: string } | null;
-  reservation_date?: string;
-  notify_datetime?: string;
-  status?: string;
 };

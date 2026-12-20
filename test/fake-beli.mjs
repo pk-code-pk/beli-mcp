@@ -51,7 +51,7 @@ export function startFake() {
   let trendingHits = 0;
   let aliceRankingHits = 0;
   // First access token expires inside the client's 60s skew, forcing a refresh.
-  const state = { password: "hunter2", accessTtl: 30, alerts: [] };
+  const state = { password: "hunter2", accessTtl: 30 };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     let body = "";
@@ -134,16 +134,7 @@ export function startFake() {
       for (const id of json.business_ids) all_results[`${id}_${json.date}_${json.time}_${json.table_size}`] = { timeslots: id === 3 ? sushiSlots : [], empty_state_text: "" };
       return send(200, { all_results, num_businesses_loaded: json.business_ids.length, reservation_platforms: { 3: { name: "OPENTABLE" } }, error_count: 0 });
     }
-    // Sushi (3) has a release schedule; alerts are stored only for places that do.
-    const RELEASE = { id: 7, business: { id: 3, name: "Sushi Nakazawa" }, plain_text: "Reservations open 30 days in advance at 10:00AM ET on Resy" };
-    if (p === "/api/reservation-release-time/") return send(200, { results: q("business") === "3" ? RELEASE : {} });
-    if (p === "/api/reservation-reminder/" && req.method === "GET") return send(200, { results: state.alerts, count: state.alerts.length });
-    if (p === "/api/reservation-reminder/" && req.method === "POST") {
-      if (json?.business !== 3 || !json.reservation_date || json.user !== ME) return send(200, "");
-      const alert = { id: 100 + state.alerts.length, reservation_release: RELEASE, reservation_date: json.reservation_date, notify_datetime: "2099-01-01T14:55:00Z", status: "PENDING", user: ME };
-      state.alerts.push(alert);
-      return send(201, alert);
-    }
+    if (p === "/api/reservation-release-time/") return send(200, { results: {} });
     if (p === "/api/business-res-booked-list/") return send(200, { upcoming: [], past: null });
     const posting = { id: 9, business: { id: 2, name: "Joe's Pizza", neighborhood: "West Village" }, num_persons: 4, table_type: "Indoor", status: "CLAIMED", reservation_date: "Fri, Jan 15, 2027", reservation_time: "8:00 PM" };
     if (p === "/api/reservation-posting/") return send(200, { count: q("claimed_by") ? 1 : 0, results: q("claimed_by") ? [posting] : [] });
