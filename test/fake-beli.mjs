@@ -117,6 +117,30 @@ export function startFake() {
     if (p.startsWith("/api/corr/")) return send(200, { corr: 0.42, n: 3 });
     if (p.startsWith("/api/friends-bookmarked/")) return send(200, { results: [USERS[BOB]] });
     if (p.startsWith("/api/business-friend-text/")) return send(200, { text: "Alice and 2 others have been" });
+    // Reservations: sushi (3) has two OpenTable slots on any date, the rest have none.
+    const slot = (time, area, url = true) => ({
+      platform_name: "OPENTABLE", time_display: time, real_datetime_of_slot: `2027-01-15 ${time === "7:00 PM" ? "19:00" : "19:30"}:00`,
+      requires_credit_card: true, num_persons: 2, table_type_pill: "Seat", dining_area_name: area, venue_name: "Sushi Nakazawa",
+      ...(url ? { booking_url: `https://www.opentable.com/book?t=${time}` } : {}),
+      book_page_sections: [{ title: "Cancellation policy", body: "<p>Cancel 24h ahead or pay <b>$50</b>.</p>" }],
+    });
+    const sushiSlots = [slot("7:30 PM", "Counter", false), slot("7:00 PM", "Counter"), slot("7:00 PM", "Table")];
+    if (p === "/api/business-res-availability/") {
+      if (!q("business") || !q("date") || !q("table_size")) return send(400, "Missing parameters");
+      return send(200, { results: { timeslots: q("business") === "3" ? sushiSlots : [] } });
+    }
+    if (p === "/api/businesses-res-availability/" && req.method === "POST") {
+      const all_results = {};
+      for (const id of json.business_ids) all_results[`${id}_${json.date}_${json.time}_${json.table_size}`] = { timeslots: id === 3 ? sushiSlots : [], empty_state_text: "" };
+      return send(200, { all_results, num_businesses_loaded: json.business_ids.length, reservation_platforms: { 3: { name: "OPENTABLE" } }, error_count: 0 });
+    }
+    if (p === "/api/reservation-release-time/") return send(200, { results: {} });
+    if (p === "/api/business-res-booked-list/") return send(200, { upcoming: [], past: null });
+    const posting = { id: 9, business: { id: 2, name: "Joe's Pizza", neighborhood: "West Village" }, num_persons: 4, table_type: "Indoor", status: "CLAIMED", reservation_date: "Fri, Jan 15, 2027", reservation_time: "8:00 PM" };
+    if (p === "/api/reservation-posting/") return send(200, { count: q("claimed_by") ? 1 : 0, results: q("claimed_by") ? [posting] : [] });
+    if (p === `/api/available-reservations/${ME}/`) return send(200, { results: [] });
+    if (p === "/api/reservations-claimed-today/") return send(200, { results: [posting] });
+    if (p === "/api/res-priority-data/") return send(200, { priority: 1, credits_available: 2, subtitle: "Share a reservation to level up" });
     if (p === "/api/rec-score/") return send(200, { results: { business: Number(q("business")), expected_percentile: 0.83, rank_count: 120, score_source: "model" } });
     if (p.startsWith("/api/newsfeed-data/")) {
       return send(200, { results: [{ id: 1, event_type: "RANK", sent_dt: "2026-12-01T00:00:00Z", user1: ALICE, title: "Alice ranked Sushi Nakazawa", body: "9.6", business: 3, score: 9.6, business_full: B.sushi, other: [{ id: 2 }], icon: null }] });

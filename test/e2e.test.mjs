@@ -278,6 +278,42 @@ test("place depth: score distribution and dishes", async () => {
   ]);
 });
 
+test("reservations: availability, many places, yours and the marketplace", async () => {
+  const one = await call("check_availability", { business_id: 3, date: "2099-01-15", party_size: 2 });
+  assert.equal(one.place, "Sushi Nakazawa");
+  assert.equal(one.platform, "OpenTable");
+  assert.equal(one.credit_card_required, true);
+  assert.equal(one.cancellation_policy, "Cancel 24h ahead or pay $50 .");
+  // Two areas at 7:00 merge into one line, sorted before 7:30; a link from any area is kept.
+  assert.deepEqual(one.times, [
+    { time: "7:00 PM", seating: ["Counter", "Table"], booking_link: "https://www.opentable.com/book?t=7:00 PM" },
+    { time: "7:30 PM", seating: ["Counter"] },
+  ]);
+  const late = await call("check_availability", { business_id: 3, date: "2099-01-15", after: "19:15" });
+  assert.deepEqual(late.times.map((t) => t.time), ["7:30 PM"]);
+  const none = await call("check_availability", { business_id: 1, date: "2099-01-15" });
+  assert.equal(none.open_times, 0);
+  assert.match(none.message, /No open tables/);
+  const past = await call("check_availability", { business_id: 3, date: "2000-01-01" });
+  assert.match(past.error, /in the past/);
+
+  const many = await call("find_tables", { date: "2099-01-15", time: "19:00", business_ids: [1, 3, 5] });
+  assert.equal(many.checked, 3);
+  assert.equal(many.with_tables, 1);
+  assert.equal(many.places[0].business_id, 3);
+  assert.equal(many.no_tables.length, 2);
+  assert.match(many.how_to_book, /does not place bookings/);
+  const missing = await call("find_tables", { date: "2099-01-15", time: "19:00" });
+  assert.match(missing.error, /business_ids/);
+
+  const mine = await call("my_reservations");
+  assert.deepEqual(mine.claimed.map((c) => c.place), ["Joe's Pizza"]);
+  assert.deepEqual(mine.sharing_priority, { level: 1, credits_available: 2, note: "Share a reservation to level up" });
+  const market = await call("shared_reservations");
+  assert.deepEqual(market.claimable_now, []);
+  assert.equal(market.claimed_today[0].when, "Fri, Jan 15, 2027 8:00 PM");
+});
+
 test("people, leaderboard, profile, notifications, referral", async () => {
   // Alice is already followed, so only Carol is suggested.
   const pymk = await call("people_you_may_know");
