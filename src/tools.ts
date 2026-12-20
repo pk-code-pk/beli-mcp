@@ -10,7 +10,7 @@ const IMAGE_TYPES: Record<string, string> = {
   ".heic": "image/heic",
   ".webp": "image/webp",
 };
-import { BeliClient, type Business, type RankingRow, type ReleaseRule, type ReservationPosting, type ReservationSlot } from "./client.js";
+import { BeliClient, FRIEND_THROTTLE_MSG, type Business, type RankingRow, type ReleaseRule, type ReservationPosting, type ReservationSlot } from "./client.js";
 import {
   displayName,
   matchesFilter,
@@ -493,6 +493,7 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
       const chosen = people.filter((p) => !p.isMe).slice(0, a.max_friends);
       const status = await myStatus(a.category);
       const { ok: lists, failed } = await eachSettled(chosen, (p) => beli.rankings(p.id, a.category));
+      if (!lists.length && failed.some((x) => x.error === FRIEND_THROTTLE_MSG)) throw new Error(FRIEND_THROTTLE_MSG);
       const table = aggregate(lists.map((l) => ({ name: l.item.name, rows: l.value })));
       const f = pf(a);
       const picks = [...table.values()]
@@ -558,6 +559,7 @@ export function registerTools(server: McpServer, beli: BeliClient): string[] {
             been.set(r.business.id, e);
           }
         } catch (e) {
+          if (e instanceof Error && e.message === FRIEND_THROTTLE_MSG) throw e;
           failed.push(`${p.name}: ${e instanceof Error ? e.message.slice(0, 80) : e}`);
         }
       }

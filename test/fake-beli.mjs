@@ -91,6 +91,7 @@ export function startFake() {
     if (p === "/api/get-ranking/") {
       if (!q("user") || !q("category")) return send(400, "Missing parameters");
       if (q("user") === BOB) return send(403, { detail: "private" });
+      if (state.throttle && q("user") !== ME) return setTimeout(() => send(405, ""), 5200);
       if (q("user") === ALICE && aliceRankingHits++ === 0) return send(405, "", { "retry-after": "1" });
       return send(200, { results: q("category") === "RES" ? RANKINGS[q("user")] ?? [] : [] });
     }
@@ -265,5 +266,5 @@ export function startFake() {
 
     send(404, { detail: `fake: no route ${req.method} ${p}` });
   });
-  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, log, url: `http://127.0.0.1:${server.address().port}` })));
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, log, state, url: `http://127.0.0.1:${server.address().port}` })));
 }

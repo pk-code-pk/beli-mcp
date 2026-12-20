@@ -451,6 +451,24 @@ test("ranking, notes, follows and photos (writes on)", async () => {
   assert.match((await call("upload_photo", { business_id: 3, image_path: join(env.HOME, "notes.txt") })).error, /Unsupported image type/);
 });
 
+test("throttled friend reads fail fast with a clear message", async () => {
+  fake.state.throttle = true;
+  try {
+    const t0 = Date.now();
+    const r = await call("friends_top_picks", { include_been: true });
+    assert.match(r.error, /temporarily limiting reads of other people's lists/);
+    // One ~5 s stall, then every other friend is skipped at once (not 5 s each, no retries).
+    assert.ok(Date.now() - t0 < 9000, `took ${Date.now() - t0} ms`);
+    const again = Date.now();
+    assert.match((await call("compare_taste", { user: "alice" })).error ?? "", /temporarily limiting/);
+    assert.ok(Date.now() - again < 2000);
+    // Your own data still works.
+    assert.ok((await call("get_rankings")).places.length > 0);
+  } finally {
+    fake.state.throttle = false;
+  }
+});
+
 test("cli whoami, tools and logout", async () => {
   const who = await run(process.execPath, [CLI, "whoami"], { env });
   assert.match(who.stdout, /@pran/);

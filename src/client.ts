@@ -19,6 +19,9 @@ export const HOSTS = {
 type Host = keyof typeof HOSTS;
 
 /** The API answers 403 to clients that don't send a browser User-Agent and an Origin. */
+export const FRIEND_THROTTLE_MSG =
+  "Beli is temporarily limiting reads of other people's lists (it does this after heavy use; it usually clears within 30 minutes). Your own data and reservations still work. Try the friend tools again later.";
+
 /** Per-request cutoff. Override with BELI_REQUEST_TIMEOUT_MS. */
 const REQUEST_TIMEOUT_MS = Number(process.env.BELI_REQUEST_TIMEOUT_MS ?? 20_000);
 
@@ -96,6 +99,8 @@ export class BeliClient {
   private queue: Promise<unknown> = Promise.resolve();
   private lastRequestAt = 0;
   private cache = new Map<string, { at: number; value: unknown }>();
+  /** Until when Beli is throttling reads of other people's lists (see raw()). */
+  private friendReadsBlockedUntil = 0;
 
   readonly minIntervalMs = Number(process.env.BELI_MIN_INTERVAL_MS ?? 1000);
   readonly cacheTtlMs = Number(process.env.BELI_CACHE_TTL_MS ?? 5 * 60_000);
@@ -245,6 +250,15 @@ export class BeliClient {
       if (hit && Date.now() - hit.at < this.cacheTtlMs) return hit.value;
     }
 
+    // Reads of someone else's list. Beli throttles these after heavy use: it stalls ~10 s, then answers an
+    // empty 405, for half an hour or so. Once that's seen, fail fast instead of stalling on every friend.
+    const otherUser =
+      method === "GET" &&
+      (path === "/api/get-ranking/" || path === "/api/get-bookmark/") &&
+      opts.query?.user !== undefined &&
+      opts.query.user !== this.session?.userId;
+    if (otherUser && Date.now() < this.friendReadsBlockedUntil) throw new BeliError(FRIEND_THROTTLE_MSG, 405);
+
     const auth = opts.auth !== false;
     let refreshed = false;
     for (let attempt = 0; ; attempt++) {
@@ -287,6 +301,11 @@ export class BeliClient {
         const retryAfter = Number(res.headers.get("retry-after"));
         await sleep(Math.min(15_000, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 2000 * 2 ** attempt));
         continue;
+      }
+
+      if (otherUser && res.status === 405 && Date.now() - startedAt >= 5000) {
+        this.friendReadsBlockedUntil = Date.now() + 5 * 60_000;
+        throw new BeliError(FRIEND_THROTTLE_MSG, 405);
       }
 
       const text = await res.text();
